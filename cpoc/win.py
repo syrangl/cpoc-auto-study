@@ -64,23 +64,24 @@ class INPUT(ctypes.Structure):
 
 
 def is_elevated():
+    """以 TokenElevation 判定是否提权（标准做法）。
+    旧版查 Administrators 组成员身份，在非提权的管理员令牌上会误报。"""
     try:
         kernel32.GetCurrentProcess.restype = wt.HANDLE
         advapi32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD,
                                               ctypes.POINTER(wt.HANDLE)]
-        advapi32.CheckTokenMembership.argtypes = [wt.HANDLE, ctypes.c_void_p,
-                                                  ctypes.POINTER(wt.BOOL)]
         tok = wt.HANDLE()
         if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008,
                                          ctypes.byref(tok)):
             return False
-        sid_ptr = ctypes.c_void_p()
-        if not advapi32.ConvertStringSidToSidA(b'*S-1-5-32-544',
-                                               ctypes.byref(sid_ptr)):
+        # TokenElevation = 20；TOKEN_ELEVATION { DWORD TokenIsElevated; }
+        val = wt.DWORD()
+        ret_len = wt.DWORD()
+        if not advapi32.GetTokenInformation(tok, 20, ctypes.byref(val),
+                                            ctypes.sizeof(val),
+                                            ctypes.byref(ret_len)):
             return False
-        result = wt.BOOL()
-        advapi32.CheckTokenMembership(tok, sid_ptr, ctypes.byref(result))
-        return bool(result.value)
+        return bool(val.value)
     except Exception:
         return False
 
