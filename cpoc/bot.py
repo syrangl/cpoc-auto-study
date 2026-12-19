@@ -1,0 +1,468 @@
+# -*- coding: utf-8 -*-
+"""中邮网院自学习状态机。
+
+流程（对应需求步骤）：
+ 1-2  首页点击“中邮网院” -> 邮储银行分院
+ 3    个人中心->我的培训->专业培训 悬停点击
+ 4    专业培训页点击“学习” -> 学习中心
+ 5-6  学习中心逐页找未完成课程（已完成 / 学习时长>课程时长）
+ 7-8  课程行“学习” -> 网院课程专区 -> 第一处“学习” -> 课程播放页
+ 9    读取学习进度与章节时长，最小化客户端等待，周期性恢复检查
+ 10   章节学完：关播放页、回专区刷新、继续下一节；专区学完关专区回学习中心
+"""
+import os
+import re
+import time
+
+from . import win, vision
+
+TAB_HOME = '中邮网院'
+TAB_BRANCH = '邮储银行分院'
+TAB_TRAIN = '专业培训'
+TAB_CENTER = '学习中心'
+TAB_ZONE = '网院课程专区'
+TAB_PLAYER = '中邮网院课程播放'
+
+
+class BotError(Exception):
+    pass
+
+
+def taskbar_restore(hwnd, log, cfg):
+    """兜底：OCR 任务栏，点击客户端按钮恢复窗口。返回是否成功。"""
+    try:
+        sw = win.user32.GetSystemMetrics(0)
+        sh = win.user32.GetSystemMetrics(1)
+        data, stride = win.capture_region(0, sh - 100, sw, 100)
+        items = vision.ocr((data, stride, sw, 100),
+                           backend=cfg.get('ocr', {}).get('backend', 'auto'))
+        cand = [it for it in items
+                if any(k in it.text for k in ('中邮', '学习客户端', '网院', '课程'))]
+        if cand:
+            c = cand[0]
+            log.info('任务栏兜底恢复：点击 (%d,%d) %r', c.cx, sh - 100 + c.cy, c.text)
+            win.mouse_click(c.cx, sh - 100 + c.cy)
+            time.sleep(1.5)
+            return not win.is_minimized(hwnd)
+    except Exception as e:
+        log.warn('任务栏兜底恢复失败: %r', e)
+    return False
+
+
+class Bot:
+    def __init__(self, cfg, log, shots_dir):
+        self.cfg = cfg
+        self.log = log
+        self.shots = shots_dir
+        self.hwnd = None
+        self._shot_i = 0
+
+    # ---------- 基础 ----------
+
+    def boot(self):
+        self.hwnd = win.find_window(self.cfg['window']['title_contains'],
+                                    self.cfg['window'].get('class_prefix', 'Qt'))
+        if not self.hwnd:
+            raise BotError('找不到中邮网院客户端窗口，请先打开客户端并登录。')
+        if not win.is_elevated():
+            self.log.warn('当前进程非管理员权限，窗口控制可能被系统拦截（UIPI）。'
+                          '请用 run.bat（自动提权）启动。')
+        self.log.info('客户端窗口: hwnd=%s title=%s', self.hwnd, win.window_title(self.hwnd))
+
+    def shot(self, tag):
+        os.makedirs(self.shots, exist_ok=True)
+        self._shot_i += 1
+        path = os.path.join(self.shots, '%02d_%s.png' % (self._shot_i, tag))
+        data, w, h = self._cap()
+        if data is None:
+            return None
+        win.save_png(path, w, h, data[0], data[1])
+        return path
+
+    def _cap(self):
+        """截客户端窗口，返回 (data, stride, w, h) 或 (None,...)。"""
+        return win.capture_window(self.hwnd)
+
+    def ensure_front(self):
+        if win.is_minimized(self.hwnd):
+            if not win.restore_verified(self.hwnd, self.log):
+                if not self._taskbar_restore():
+                    self.log.error('无法恢复客户端窗口，请手动点击客户端后重试。')
+                    return False
+            else:
+                time.sleep(0.4)
+        ok = win.ensure_visible_maximized(self.hwnd, maximize=True)
+        if not ok:
+            self.log.warn('客户端未能置前，点击操作可能失败。')
+        time.sleep(0.4)
+        return ok
+
+    def _taskbar_restore(self):
+        return taskbar_restore(self.hwnd, self.log, self.cfg)
+
+    def capture_items(self, region=None):
+        """置前 -> 截屏 -> OCR。黑屏自动重试。"""
+        self.ensure_front()
+        for attempt in range(3):
+            data, stride, w, h = win.capture_window(self.hwnd)
+            if not win.is_black_frame(data, stride, w, h):
+                break
+            self.log.warn('检测到黑遮罩，重试截屏 %d', attempt + 1)
+            time.sleep(1.5)
+        else:
+            self.log.error('连续黑屏，跳过本次识别。')
+            return []
+        img = (data, stride, w, h)
+        return vision.ocr(img, region=region,
+                          backend=self.cfg.get('ocr', {}).get('backend', 'auto'))
+
+    # ---------- 交互 ----------
+
+    def click_item(self, it):
+        if win.foreground_hwnd() != self.hwnd:
+            self.ensure_front()
+        self.log.info('点击 %r @ (%d,%d)', it.text, it.cx, it.cy)
+        win.mouse_click(it.cx, it.cy)
+
+    def click_text(self, items, query, exact=False, index=0):
+        hits = vision.find_text(items, query, exact=exact)
+        if not hits:
+            return False
+        hits.sort(key=lambda t: (t.cy, t.cx))
+        self.click_item(hits[min(index, len(hits) - 1)])
+        return True
+
+    def hover_text(self, items, query):
+        hits = vision.find_text(items, query)
+        if not hits:
+            return False
+        hits.sort(key=lambda t: (t.cy, t.cx))
+        self.log.info('悬停 %r @ (%d,%d)', query, hits[0].cx, hits[0].cy)
+        win.mouse_move(hits[0].cx, hits[0].cy)
+        return True
+
+    def wait_signature(self, sigs, timeout=20, interval=2.5):
+        """轮询直到截图中出现任一签名文本/标签页。返回 items。"""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            items = self.capture_items()
+            self._last_items = items
+            if self._match_sigs(items, sigs):
+                return items
+            time.sleep(interval)
+        p = self.shot('fail_sig')
+        self.log.error('等待页面签名 %s 超时，截图: %s', sigs, p)
+        return None
+
+    def _match_sigs(self, items, sigs):
+        text = ' '.join(it.text for it in items)
+        tabs = self._tabs(items)
+        for s in sigs:
+            if s.startswith('tab:'):
+                if s[4:] in tabs:
+                    return True
+            elif s in text:
+                return True
+        return False
+
+    def _tabs(self, items):
+        """从窗口顶部条识别已打开的标签页。"""
+        r = win.get_window_rect(self.hwnd)
+        strip = (0, 0, r.width, int(r.height * 0.16))
+        top = [it for it in items if it.cy < strip[3]]
+        known = [TAB_HOME, TAB_BRANCH, TAB_TRAIN, TAB_CENTER, TAB_ZONE, TAB_PLAYER]
+        found = []
+        for name in known:
+            if vision.find_text(top, name):
+                found.append(name)
+        return found
+
+    def active_tab(self):
+        title = win.window_title(self.hwnd)
+        for name in (TAB_PLAYER, TAB_ZONE, TAB_CENTER, TAB_TRAIN, TAB_BRANCH):
+            if name in title:
+                return name
+        return TAB_HOME
+
+    def close_active_tab(self):
+        """Ctrl+W 关闭当前标签页。"""
+        self.ensure_front()
+        win.key_combo(0x11, 0x57)  # Ctrl+W
+        time.sleep(1.0)
+
+    def refresh(self):
+        self.ensure_front()
+        win.key_press(0x73)  # F5
+        time.sleep(1.5)
+
+    def handle_error(self, msg):
+        p = self.shot('error')
+        self.log.error('%s  截图: %s', msg, p)
+        if self.cfg.get('pause_on_error', True):
+            try:
+                input('按回车继续 / Ctrl+C 退出... ')
+            except (EOFError, KeyboardInterrupt):
+                pass
+        else:
+            raise BotError(msg)
+
+    # ---------- 阶段 ----------
+
+    def run(self):
+        self.boot()
+        self.step_to_branch()
+        self.step_to_train_page()
+        self.study_classes()
+        self.log.info('===== 全部流程结束 =====')
+
+    def step_to_branch(self):
+        self.log.info('--- 步骤1-2: 首页点击“中邮网院” ---')
+        items = self.wait_signature(['常用功能', '培训分院'], timeout=15)
+        if items is None:
+            self.handle_error('首页未就绪')
+            return
+        hits = vision.find_text(items, TAB_HOME, exact=True)
+        # 排除顶部标签栏的候选（cy 靠上），优先页面图标
+        body = [h for h in hits if h.cy > win.get_window_rect(self.hwnd).height * 0.2]
+        for cand in body or hits:
+            self.click_item(cand)
+            time.sleep(2)
+            items2 = self.wait_signature(['tab:%s' % TAB_BRANCH, '个人中心'], timeout=15)
+            if items2 is not None:
+                self.log.info('已进入邮储银行分院页')
+                return
+            self.log.warn('点击 %r 未跳转，尝试下一个候选', cand.text)
+        self.handle_error('无法进入邮储银行分院页')
+
+    def step_to_train_page(self):
+        self.log.info('--- 步骤3: 个人中心->我的培训->专业培训 ---')
+        items = self.capture_items()
+        for name in ('个人中心', '我的培训', '专业培训'):
+            if not self.hover_text(items, name):
+                self.hover_text(self.capture_items(), name)
+                items = self._last_items
+            time.sleep(self.cfg['timing'].get('hover_wait', 0.8))
+            items = self.capture_items()
+            if name == '专业培训':
+                break
+        # 点击专业培训
+        if not self.click_text(items, '专业培训'):
+            items = self.capture_items()
+            if not self.click_text(items, '专业培训'):
+                self.handle_error('找不到“专业培训”菜单')
+                return
+        items = self.wait_signature(['tab:%s' % TAB_TRAIN, '学习'], timeout=20)
+        if items is None:
+            self.handle_error('未进入专业培训页')
+
+    def study_classes(self):
+        """学习中心主循环：找未完成课程 -> 专区 -> 播放 -> 完成。"""
+        class_filter = self.cfg.get('study', {}).get('class_name_filter', '')
+        while True:
+            items = self.capture_items()
+            if not self._match_sigs(items, ['学习是否完成', '学习时长']):
+                # 可能不在学习中心：尝试从专业培训点学习
+                self.click_text(items, '学习')
+                items = self.wait_signature(['学习是否完成', '学习时长'], timeout=20)
+                if items is None:
+                    self.handle_error('未进入学习中心')
+                    return
+            done = self._center_done(items)
+            if done is None:
+                break  # 无下一页，本班完成
+            if done:
+                self.log.info('本页课程已全部完成，翻页。')
+                items = self._last_items
+                if not self.click_text(items, '下一页') and not self.click_text(items, '下页'):
+                    self.log.info('没有下一页，本培训班完成。')
+                    break
+                time.sleep(2.5)
+                continue
+            # 有未完成课程：点击该行的“学习”
+            self.log.info('发现未完成课程，点击学习。')
+            items = self._last_items
+            if not self._click_incomplete_row(items):
+                self.handle_error('无法点击未完成课程的学习按钮')
+                return
+            self.wait_signature(['tab:%s' % TAB_ZONE, '学习进度'], timeout=20)
+            self.study_zone()
+            if not self.cfg.get('study', {}).get('auto_next_class', False):
+                break
+
+    def _center_done(self, items):
+        """返回 (本页是否全部完成, 是否还有下一页) 中需要的信息：
+        简化：返回 True=全完成, None=无法判定且无下一页, False=有未完成。"""
+        r = win.get_window_rect(self.hwnd)
+        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        if not table.headers:
+            return False
+        has_next = bool(vision.find_text(items, '下一页'))
+        incomplete = 0
+        for _y, row in table.rows:
+            texts = ' '.join(it.text for it in row)
+            if '已完成' in texts:
+                continue
+            learn = table.col_values(row, '学习时长')
+            course = table.col_values(row, '课程时长')
+            if learn and course and max(learn) > max(course):
+                continue
+            # 该行未完成（或数字解析失败时保守视为未完成）
+            incomplete += 1
+        if incomplete == 0:
+            return True
+        return False
+
+    def _click_incomplete_row(self, items):
+        r = win.get_window_rect(self.hwnd)
+        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        for _y, row in table.rows:
+            texts = ' '.join(it.text for it in row)
+            if '已完成' in texts:
+                continue
+            learn = table.col_values(row, '学习时长')
+            course = table.col_values(row, '课程时长')
+            if learn and course and max(learn) > max(course):
+                continue
+            btns = [it for it in row if '学习' in it.text]
+            if btns:
+                self.click_item(btns[0])
+                return True
+        # 兜底：点第一个“学习”
+        return self.click_text(items, '学习', exact=True)
+
+    # ---------- 专区与播放 ----------
+
+    def study_zone(self):
+        self.log.info('--- 步骤7-8: 网院课程专区 -> 课程播放 ---')
+        items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
+        if items is None:
+            items = self._last_items or []
+        # 点击第一处“学习”打开播放页
+        for _ in range(3):
+            if self.click_text(items, '学习', exact=True):
+                break
+            time.sleep(1.5)
+            items = self.capture_items()
+        else:
+            self.handle_error('专区内找不到“学习”按钮')
+            return
+        items = self.wait_signature(['tab:%s' % TAB_PLAYER, '学习进度'], timeout=25)
+        if items is None:
+            self.handle_error('未进入课程播放页')
+            return
+        self.study_player()
+
+    def study_player(self):
+        self.log.info('--- 步骤9: 课程播放页学习 ---')
+        items = self.capture_items()
+        progress = self._read_progress(items)
+        self.log.info('当前学习进度: %s', progress)
+        playing = self._confirm_playing()
+        if not playing:
+            self.log.warn('未能确认视频正在播放，将保持窗口可见。')
+        minimize = self.cfg.get('player', {}).get('minimize_during_study', True) and playing
+        interval = self.cfg.get('player', {}).get('check_interval', 120)
+        stall_limit = self.cfg.get('player', {}).get('stall_unminimize_after', 3)
+        last_prog = progress
+        stall = 0
+        while True:
+            if minimize:
+                self.log.info('最小化客户端，等待 %ds 后检查进度...', interval)
+                if not win.minimize_verified(self.hwnd, self.log):
+                    self.log.warn('无法最小化客户端（被拦截），保持窗口可见继续。')
+                    minimize = False
+                    continue
+                time.sleep(interval)
+                if not self.ensure_front():
+                    self.log.error('恢复窗口失败，暂停等待。')
+                    self.handle_error('恢复窗口失败')
+                    break
+            else:
+                time.sleep(min(interval, 30))
+            items = self.capture_items()
+            prog = self._read_progress(items)
+            self.log.info('检查进度: %s -> %s', last_prog, prog)
+            if prog is not None and prog >= 99:
+                self.log.info('学习进度已达 99%% 以上，本小节完成。')
+                break
+            if prog is not None and prog == last_prog:
+                stall += 1
+                if stall >= stall_limit and minimize:
+                    self.log.warn('进度多次未变化，取消最小化保持播放。')
+                    minimize = False
+            else:
+                stall = 0
+            last_prog = prog
+            # 检查是否全部章节完成（右侧目录出现完成标记）
+            if self._all_chapters_done(items):
+                self.log.info('章节目录显示全部完成。')
+                break
+        # 步骤10：关闭播放页
+        self.log.info('--- 步骤10: 关闭播放页，回专区刷新 ---')
+        self.close_active_tab()
+        time.sleep(1.5)
+        if self.active_tab() != TAB_ZONE:
+            # 可能关错了，切回专区
+            items = self.capture_items()
+            if vision.find_text(self._tabs_items(items), TAB_ZONE):
+                pass
+        self.refresh()
+        time.sleep(2)
+        items = self.capture_items()
+        left = [it for it in items if it.text.strip() == '学习']
+        if left:
+            self.log.info('专区仍有未完成小节（%d 个学习按钮），继续下一节。', len(left))
+            self.study_zone_next(items)
+        else:
+            self.log.info('专区小节已全部完成，关闭专区回学习中心。')
+            self.close_active_tab()
+            time.sleep(1.5)
+
+    def study_zone_next(self, items):
+        self.click_item(sorted([it for it in items if it.text.strip() == '学习'],
+                               key=lambda t: (t.cy, t.cx))[0])
+        self.wait_signature(['tab:%s' % TAB_PLAYER, '学习进度'], timeout=25)
+        self.study_player()
+
+    def _tabs_items(self, items):
+        r = win.get_window_rect(self.hwnd)
+        return [it for it in items if it.cy < r.height * 0.16]
+
+    def _read_progress(self, items):
+        for it in items:
+            m = re.search(r'(\d+(?:\.\d+)?)\s*%', it.text)
+            if m and ('进度' in it.text or '学习' in it.text):
+                return float(m.group(1))
+        # 进度可能与“学习进度”标签分离
+        lab = vision.find_text(items, '学习进度')
+        if lab:
+            near = [it for it in items if abs(it.cy - lab[0].cy) < 40 and it.cx > lab[0].cx]
+            for it in sorted(near, key=lambda t: t.cx)[:3]:
+                m = re.search(r'(\d+(?:\.\d+)?)\s*%?', it.text)
+                if m:
+                    return float(m.group(1))
+        return None
+
+    def _read_playtime(self, items):
+        """读取播放时间轴（当前时间），用于判断视频是否在走。"""
+        for it in items:
+            m = re.search(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', it.text)
+            if m:
+                # 形如 12:34 或 1:02:33
+                if m.group(3):
+                    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+                return int(m.group(1)) * 60 + int(m.group(2))
+        return None
+
+    def _confirm_playing(self):
+        t1 = self._read_playtime(self.capture_items())
+        time.sleep(6)
+        t2 = self._read_playtime(self.capture_items())
+        if t1 is not None and t2 is not None:
+            return t2 > t1
+        p1 = self._read_progress(self._last_items or [])
+        return True  # 无法判定时乐观处理
+
+    def _all_chapters_done(self, items):
+        texts = ' '.join(it.text for it in items)
+        return ('已学完' in texts or '已完成' in texts) and '学习进度' in texts

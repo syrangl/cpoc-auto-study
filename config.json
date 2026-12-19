@@ -1,0 +1,25 @@
+{
+  "window": {
+    "title_contains": ["学习客户端"],
+    "class_prefix": "Qt"
+  },
+  "timing": {
+    "page_wait": 2.0,
+    "hover_wait": 0.9,
+    "max_retries": 3,
+    "retry_wait": 3
+  },
+  "player": {
+    "minimize_during_study": true,
+    "check_interval": 120,
+    "stall_unminimize_after": 3
+  },
+  "study": {
+    "auto_next_class": false,
+    "class_name_filter": ""
+  },
+  "pause_on_error": true,
+  "ocr": {
+    "backend": "auto"
+  }
+}

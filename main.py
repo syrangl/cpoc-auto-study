@@ -1,0 +1,145 @@
+# -*- coding: utf-8 -*-
+"""中邮网院自学习工具 入口。
+
+用法:
+  python main.py selftest          诊断：窗口/权限/截屏/OCR
+  python main.py run               运行自动学习流程
+  python main.py shot [tag]        截一张客户端截图用于观察
+  python main.py ocr               对当前截屏做 OCR 并打印文本（调试选择器）
+"""
+import json
+import os
+import sys
+import time
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+from cpoc import win, vision
+from cpoc.logutil import Log
+from cpoc.bot import Bot
+
+
+def load_cfg():
+    with open(os.path.join(BASE, 'config.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def get_hwnd(cfg, log):
+    hwnd = win.find_window(cfg['window']['title_contains'],
+                           cfg['window'].get('class_prefix', 'Qt'))
+    if not hwnd:
+        log.error('未找到客户端窗口（标题包含 %s）。请先启动客户端。',
+                  cfg['window']['title_contains'])
+        return None
+    return hwnd
+
+
+def cmd_selftest(cfg, log):
+    log.info('管理员权限: %s', '是' if win.is_elevated() else '否（窗口控制可能被 UIPI 拦截）')
+    hwnd = get_hwnd(cfg, log)
+    if not hwnd:
+        return 1
+    log.info('窗口: %s | 最小化=%s 最大化=%s', win.window_title(hwnd),
+             win.is_minimized(hwnd), win.is_maximized(hwnd))
+    log.info('屏幕: %dx%d  窗口矩形: %s',
+             win.user32.GetSystemMetrics(78), win.user32.GetSystemMetrics(79),
+             win.get_window_rect(hwnd))
+    # 截屏（不置前，仅观察当前可见性）
+    data, stride, w, h = win.capture_window(hwnd)
+    mean, var = win.image_stats(data, stride, w, h)
+    log.info('截屏平均亮度=%.1f 方差=%.1f 黑遮罩=%s', mean, var,
+             win.is_black_frame(data, stride, w, h))
+    os.makedirs(os.path.join(BASE, 'shots'), exist_ok=True)
+    p = os.path.join(BASE, 'shots', 'selftest.png')
+    win.save_png(p, w, h, data, stride)
+    log.info('截图已保存: %s', p)
+    # OCR 抽样
+    try:
+        t0 = time.time()
+        items = vision.ocr((data, stride, w, h))
+        log.info('OCR 识别 %d 条文本，耗时 %.1fs，样例: %s', len(items),
+                 time.time() - t0, [it.text for it in items[:12]])
+    except ImportError:
+        log.warn('rapidocr 未安装，跳过 OCR 抽样。请先执行 run.bat 完成依赖安装。')
+    return 0
+
+
+def cmd_shot(cfg, log, tag='shot'):
+    hwnd = get_hwnd(cfg, log)
+    if not hwnd:
+        return 1
+    win.ensure_visible_maximized(hwnd, maximize=True)
+    time.sleep(1.0)
+    data, stride, w, h = win.capture_window(hwnd)
+    os.makedirs(os.path.join(BASE, 'shots'), exist_ok=True)
+    p = os.path.join(BASE, 'shots', '%s.png' % tag)
+    win.save_png(p, w, h, data, stride)
+    log.info('已保存 %s', p)
+    return 0
+
+
+def cmd_ocr(cfg, log):
+    hwnd = get_hwnd(cfg, log)
+    if not hwnd:
+        return 1
+    data, stride, w, h = win.capture_window(hwnd)
+    items = vision.ocr((data, stride, w, h))
+    for it in sorted(items, key=lambda t: (round(t.cy / 10), t.cx)):
+        log.info('(%4d,%4d) %s', it.cx, it.cy, it.text)
+    return 0
+
+
+def cmd_run(cfg, log):
+    log = Log(os.path.join(BASE, 'logs', 'run_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
+    bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
+    try:
+        bot.run()
+        return 0
+    except Exception as e:
+        log.error('运行异常: %r', e)
+        return 1
+
+
+def cmd_selftest_ops(cfg, log):
+    """能力探测：最小化/恢复链路（含兜底），结束后恢复原状态。"""
+    from cpoc.bot import taskbar_restore
+    hwnd = get_hwnd(cfg, log)
+    if not hwnd:
+        return 1
+    was_min = win.is_minimized(hwnd)
+    log.info('初始状态: 最小化=%s 最大化=%s', was_min, win.is_maximized(hwnd))
+    if not was_min:
+        log.info('最小化(带验证)=%s', win.minimize_verified(hwnd, log))
+        time.sleep(2.0)
+    ok = win.restore_verified(hwnd, log)
+    log.info('恢复(ShowWindow/PostMessage)=%s', ok)
+    if not ok:
+        log.info('恢复(任务栏兜底)=%s', taskbar_restore(hwnd, log, cfg))
+    if was_min and not win.is_minimized(hwnd):
+        win.minimize(hwnd)
+        log.info('已按初始状态保持最小化')
+    return 0
+
+
+def main():
+    cfg = load_cfg()
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'selftest'
+    if cmd == 'run':
+        log = Log()
+        return cmd_run(cfg, log)
+    log = Log()
+    if cmd == 'selftest':
+        if len(sys.argv) > 2 and sys.argv[2] == 'ops':
+            return cmd_selftest_ops(cfg, log)
+        return cmd_selftest(cfg, log)
+    if cmd == 'shot':
+        return cmd_shot(cfg, log, sys.argv[2] if len(sys.argv) > 2 else 'shot')
+    if cmd == 'ocr':
+        return cmd_ocr(cfg, log)
+    log.error('未知命令: %s', cmd)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
