@@ -326,19 +326,12 @@ class Bot:
                     self.handle_error('未进入学习中心')
                     return
             # 逐行探测：取第一个未标完成且未跳过的课程
-            table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
-            target = None
-            for _y, row in (table.rows if table.headers else []):
-                texts = ' '.join(it.text for it in row)
-                if '已完成' in texts:
-                    continue
-                name = max((it.text for it in row), key=len, default='')
-                if name and any(dn and dn in texts for dn in self._done_courses):
-                    continue
-                btns = [it for it in row if '学习' in it.text]
-                if btns:
-                    target = (name, btns[0])
-                    break
+            target = self._scan_row_target(items)
+            if target is None:
+                # 关标签后页面可能尚未渲染完：补截一次再扫
+                time.sleep(2.5)
+                items = self.capture_items()
+                target = self._scan_row_target(items)
             if target is None:
                 self.log.info('本页无可学课程，翻页。')
                 items = self._last_items
@@ -362,6 +355,8 @@ class Bot:
                 self._done_courses.add(name)
                 self.close_active_tab()
                 time.sleep(1.5)
+                if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
+                    self.log.warn('跳过课程后未回到学习中心签名，继续以当前截图处理。')
                 continue
             completed = self.study_zone(items)
             if completed and name:
@@ -371,6 +366,21 @@ class Bot:
                 break
         else:
             self.log.warn('学习主循环达到轮次上限（60），退出以防死循环。')
+
+    def _scan_row_target(self, items):
+        """扫描学习中心表格，返回第一个可学课程 (名称, 学习按钮)；无则 None。"""
+        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        for _y, row in (table.rows if table.headers else []):
+            texts = ' '.join(it.text for it in row)
+            if '已完成' in texts:
+                continue
+            name = max((it.text for it in row), key=len, default='')
+            if name and any(dn and dn in texts for dn in self._done_courses):
+                continue
+            btns = [it for it in row if '学习' in it.text]
+            if btns:
+                return (name, btns[0])
+        return None
 
     def _click_row_link(self, items, query):
         """点击表格行内链接：精确匹配文本，跳过表头行（以已知表头文字为基准）。"""
