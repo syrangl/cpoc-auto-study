@@ -158,8 +158,8 @@ class Bot:
         self.click_item(hits[min(index, len(hits) - 1)])
         return True
 
-    def hover_text(self, items, query):
-        hits = vision.find_text(items, query)
+    def hover_text(self, items, query, exact=False):
+        hits = vision.find_text(items, query, exact=exact)
         if not hits:
             return False
         hits.sort(key=lambda t: (t.cy, t.cx))
@@ -270,24 +270,40 @@ class Bot:
 
     def step_to_train_page(self):
         self.log.info('--- 步骤3: 个人中心->我的培训->专业培训 ---')
-        items = self.capture_items()
-        for name in ('个人中心', '我的培训', '专业培训'):
-            if not self.hover_text(items, name):
-                self.hover_text(self.capture_items(), name)
-                items = self._last_items
-            time.sleep(self.cfg['timing'].get('hover_wait', 0.8))
+        hover_wait = self.cfg['timing'].get('hover_wait', 0.8)
+        for attempt in range(3):
             items = self.capture_items()
-            if name == '专业培训':
-                break
-        # 点击专业培训
-        if not self.click_text(items, '专业培训'):
-            items = self.capture_items()
-            if not self.click_text(items, '专业培训'):
-                self.handle_error('找不到“专业培训”菜单')
+            self.hover_text(items, '个人中心', exact=True)
+            time.sleep(hover_wait)
+            # 等待“我的培训”子菜单展开（精确匹配，重试截屏）
+            got = False
+            for _ in range(4):
+                items = self.capture_items()
+                if self.hover_text(items, '我的培训', exact=True):
+                    got = True
+                    break
+                time.sleep(1.0)
+            if not got:
+                self.log.warn('子菜单“我的培训”未展开，重试悬停链（%d）', attempt + 1)
+                continue
+            time.sleep(hover_wait)
+            # “专业培训”只精确匹配，避免误点“专业培训报名”等相似文字
+            hits = []
+            for _ in range(4):
+                items = self.capture_items()
+                hits = vision.find_text(items, '专业培训', exact=True)
+                if hits:
+                    break
+                time.sleep(1.0)
+            if not hits:
+                self.log.warn('未找到精确“专业培训”菜单项，重试悬停链（%d）', attempt + 1)
+                continue
+            hits.sort(key=lambda t: (t.cy, t.cx))
+            self.click_item(hits[0])
+            if self.wait_signature(['tab:%s' % TAB_TRAIN, '学习'], timeout=20) is not None:
                 return
-        items = self.wait_signature(['tab:%s' % TAB_TRAIN, '学习'], timeout=20)
-        if items is None:
-            self.handle_error('未进入专业培训页')
+            self.log.warn('点击“专业培训”未进入页面，重试悬停链（%d）', attempt + 1)
+        self.handle_error('未进入专业培训页')
 
     def study_classes(self):
         """学习中心主循环：逐课程探测专区进度（学习中心时间列不可靠），学未完成的。"""
