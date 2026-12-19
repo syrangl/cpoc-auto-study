@@ -506,7 +506,7 @@ class Bot:
         frags.sort(key=lambda t: t.cy)
         clusters = []
         for it in frags:
-            if clusters and it.cy - clusters[-1][-1].cy > 60:
+            if not clusters or it.cy - clusters[-1][-1].cy > 60:
                 clusters.append([])
             clusters[-1].append(it)
         rows = []
