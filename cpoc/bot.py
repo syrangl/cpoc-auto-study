@@ -59,6 +59,7 @@ class Bot:
         self._done_courses = set()   # 已完成课程名，跳过防止死循环
         self._pending_course = ''    # 当前正在学习的课程名
         self._zone_complete = False  # 最近一次专区循环是否以课程完成结束
+        self._zone_depth = 0         # 同一课程内“回专区->继续下一节”重入计数（防死循环）
 
     # ---------- 基础 ----------
 
@@ -348,6 +349,12 @@ class Bot:
             if items is None:
                 self.handle_error('点击学习后未进入专区')
                 return
+            # 新标签页可能尚未渲染完：等进度文字出现再读，避免读到空页误判
+            for _ in range(6):
+                if self._read_progress(items) is not None:
+                    break
+                time.sleep(1.5)
+                items = self.capture_items()
             prog = self._read_progress(items)
             self.log.info('专区课程进度: %s', prog)
             if prog is not None and prog >= 99:
@@ -400,6 +407,7 @@ class Bot:
     def study_zone(self, items=None):
         self.log.info('--- 步骤7-8: 网院课程专区 -> 课程播放 ---')
         self._zone_complete = False
+        self._zone_depth = 0
         if items is None:
             items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
         if items is None:
@@ -503,8 +511,8 @@ class Bot:
             else:
                 time.sleep(min(interval, 30))
         self._zone_complete = ok
-        # 步骤10：关闭播放页
-        self.log.info('--- 步骤10: 关闭播放页，回专区刷新 ---')
+        # 步骤10：关闭播放页，回专区
+        self.log.info('--- 步骤10: 关闭播放页，回专区并刷新读取最新进度 ---')
         self.close_active_tab()
         time.sleep(1.5)
         # 确认已回到专区；若未回到（可能关错标签），尝试点击标签栏中的专区标签
@@ -517,16 +525,21 @@ class Bot:
                 time.sleep(1.5)
             else:
                 self.log.warn('关闭播放页后未找到专区，尝试直接刷新。')
-        if self._zone_complete:
-            # 小节循环已学完全部小节：关闭专区回学习中心
+        # 回到专区后必须刷新页面：专区标签仍是旧页面，不会自动展示最新学习进度
+        items = self._refresh_zone()
+        prog = self._read_progress(items) if items else None
+        self.log.info('刷新后专区最新进度: %s', prog)
+        if prog is not None and prog >= 99:
+            # 以刷新后的专区进度为准：课程完成，关闭专区回学习中心
+            self._zone_complete = True
+            self.log.info('专区进度 %s%%，课程完成，关闭专区回学习中心。', prog)
             self.close_active_tab()
             time.sleep(1.5)
+            if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
+                self.log.warn('关闭专区后未回到学习中心签名，继续以当前截图处理。')
             return
-        # 异常路径：回专区后交给按钮计数逻辑兜底
-        self.refresh()
-        time.sleep(2)
-        items = self.capture_items()
-        left = [it for it in items if it.text.strip() == '学习']
+        # 进度未到：还有学习按钮则继续下一节，否则关闭专区
+        left = [it for it in items if it.text.strip() == '学习'] if items else []
         if left:
             self.log.info('专区仍有小节（%d 个学习按钮），继续下一节。', len(left))
             self.study_zone_next(items)
@@ -534,6 +547,29 @@ class Bot:
             self.log.info('专区无学习按钮，关闭专区回学习中心。')
             self.close_active_tab()
             time.sleep(1.5)
+
+    def _refresh_zone(self, timeout=20):
+        """F5 刷新专区页并等待重载完成。
+        专区页不会自动更新学习进度，关播放页回来时必须刷新后才能读到最新值。
+        返回重载完成后的 items（超时则返回当前截图）。"""
+        self.ensure_front()
+        win.key_press(0x73)  # F5
+        # 等旧内容被替换：「学习进度」文字消失（重载快时可能跳过，超时也继续）
+        t0 = time.time()
+        while time.time() - t0 < 8:
+            items = self.capture_items()
+            if not vision.find_text(items, '学习进度'):
+                break
+            time.sleep(1.0)
+        # 等重载完成：「学习进度」文字重新出现
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            items = self.capture_items()
+            if vision.find_text(items, '学习进度'):
+                return items
+            time.sleep(1.0)
+        self.log.warn('等待专区页刷新完成超时，以当前截图继续。')
+        return self.capture_items()
 
     def _blue_section(self, items):
         """右侧章节列表中当前播放小节字体为蓝色：按像素检测返回其文本。"""
@@ -602,6 +638,13 @@ class Bot:
         return False
 
     def study_zone_next(self, items):
+        self._zone_depth += 1
+        if self._zone_depth > 4:
+            self.log.warn('专区重入次数超限（进度可能未同步），关闭专区防死循环。')
+            self._zone_complete = False
+            self.close_active_tab()
+            time.sleep(1.5)
+            return
         self.click_item(sorted([it for it in items if it.text.strip() == '学习'],
                                key=lambda t: (t.cy, t.cx))[0])
         self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
