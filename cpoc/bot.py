@@ -67,7 +67,8 @@ class Bot:
         if not win.is_elevated():
             self.log.warn('当前进程非管理员权限，窗口控制可能被系统拦截（UIPI）。'
                           '请用 run.bat（自动提权）启动。')
-        self.log.info('客户端窗口: hwnd=%s title=%s', self.hwnd, win.window_title(self.hwnd))
+        self.log.info('客户端窗口: hwnd=%s title=%s（标题仅供参考，不用于页面判定）',
+                      self.hwnd, win.window_title(self.hwnd))
 
     def shot(self, tag):
         os.makedirs(self.shots, exist_ok=True)
@@ -157,19 +158,13 @@ class Bot:
     def _match_sigs(self, items, sigs):
         text = ' '.join(it.text for it in items)
         tabs = self._tabs(items)
-        # 实测：客户端标签栏可能只含一个“中邮网院”容器标签，分院/专业培训/
-        # 学习中心等均为其内部页面，此时窗口标题反映当前页面。
-        # 因此 tab: 签名同时匹配标签栏与窗口标题，普通签名同时匹配页面内容与标题。
-        try:
-            title = win.window_title(self.hwnd)
-        except Exception:
-            title = ''
+        # 注意：窗口标题会残留过期页面名（实测），一律不得用于页面判定。
+        # 页面判定只用两个可靠来源：顶部标签栏 OCR（tab: 签名）与页面内容 OCR。
         for s in sigs:
             if s.startswith('tab:'):
-                name = s[4:]
-                if name in tabs or name in title:
+                if s[4:] in tabs:
                     return True
-            elif s in text or s in title:
+            elif s in text:
                 return True
         return False
 
@@ -184,13 +179,6 @@ class Bot:
             if vision.find_text(top, name):
                 found.append(name)
         return found
-
-    def active_tab(self):
-        title = win.window_title(self.hwnd)
-        for name in (TAB_PLAYER, TAB_ZONE, TAB_CENTER, TAB_TRAIN, TAB_BRANCH):
-            if name in title:
-                return name
-        return TAB_HOME
 
     def close_active_tab(self):
         """Ctrl+W 关闭当前标签页。"""
@@ -218,19 +206,10 @@ class Bot:
 
     def run(self):
         self.boot()
-        self._goto_stage()
-        self.study_classes()
-        self.log.info('===== 全部流程结束 =====')
-
-    def _goto_stage(self):
-        """根据窗口标题判断当前所处页面，跳过已完成的导航步骤。"""
-        title = win.window_title(self.hwnd)
-        self.log.info('当前窗口标题: %s', title)
-        if any(k in title for k in (TAB_PLAYER, TAB_ZONE, TAB_CENTER, TAB_TRAIN)):
-            self.log.info('客户端已处于学习流程深层页面，直接进入学习主循环。')
-            return
         self.step_to_branch()
         self.step_to_train_page()
+        self.study_classes()
+        self.log.info('===== 全部流程结束 =====')
 
     def step_to_branch(self):
         self.log.info('--- 步骤1-2: 首页点击“中邮网院” ---')
@@ -420,7 +399,7 @@ class Bot:
         time.sleep(1.5)
         # 确认已回到专区；若未回到（可能关错标签），尝试点击标签栏中的专区标签
         items = self.capture_items()
-        if not (vision.find_text(items, TAB_ZONE) or TAB_ZONE in win.window_title(self.hwnd)):
+        if not vision.find_text(items, TAB_ZONE):
             hits = vision.find_text(self._tabs_items(items), TAB_ZONE)
             if hits:
                 self.log.info('未回到专区，点击标签栏中的 %r。', TAB_ZONE)
