@@ -266,7 +266,12 @@ class Bot:
         self.log.info('目标培训班: %r', name)
 
     def step_to_branch(self):
-        self.log.info('--- 步骤1-2: 首页点击“中邮网院” ---')
+        self.log.info('--- 步骤1-2: 进入邮储银行分院页 ---')
+        # 已在分院页（导航含“分院首页”）则直接使用，不再绕首页
+        items = self.wait_signature(['分院首页'], timeout=5)
+        if items is not None:
+            self.log.info('已在邮储银行分院页')
+            return
         items = self.wait_signature(['常用功能', '培训分院'], timeout=8)
         if items is None:
             # 可能不在首页：点击标签栏“中邮网院”标签回首页（视觉来源，不用标题）
@@ -296,6 +301,16 @@ class Bot:
                     self.log.info('已进入邮储银行分院页')
                     return
             self.log.warn('点击 %r 未跳转，尝试下一个候选', cand.text)
+        # 兜底：标签栏“邮储银行分院”标签（该标签已打开时直接切过去）
+        items = self.capture_items()
+        hits = vision.find_text(self._tabs_items(items), TAB_BRANCH, exact=True)
+        if hits:
+            self.log.info('图标路径未成功，点击标签栏 %r。', TAB_BRANCH)
+            self.click_item(hits[0])
+            time.sleep(2)
+            if self.wait_signature(['个人中心', '分院首页'], timeout=15) is not None:
+                self.log.info('已进入邮储银行分院页')
+                return
         self.handle_error('无法进入邮储银行分院页')
 
     def step_to_train_page(self):

@@ -7,3 +7,6 @@ __pycache__/
 shots/
 logs/
 probe_ocr.txt
+probe_zone.txt
+ocr_now.txt
+probe_log.txt
