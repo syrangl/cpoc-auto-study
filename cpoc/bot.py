@@ -521,15 +521,24 @@ class Bot:
 
     def _print_class_list(self, rows):
         self.log.info('培训班列表（本页 %d 个）：', len(rows))
+        lines = []
         for i, (name, _anchor) in enumerate(rows, 1):
             self.log.info('  %d. %s', i, name)
+            lines.append('%d. %s' % (i, name))
+        # 落盘供用户/外部选择器读取（控制台可能最小化/隐藏）
+        try:
+            path = os.path.join(os.path.dirname(self.shots), 'class_list.txt')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(lines) + '\n')
+        except OSError as e:
+            self.log.warn('class_list.txt 写入失败: %r', e)
 
     def _click_page_next(self, items):
         return self.click_text(items, '下一页')
 
     def _choose_training_class(self):
         """步骤3.5：确定目标培训班。配置/参数有名字则直接选择（含翻页）；
-        否则按序号列出本页培训班，交互输入序号或名字子串选择。"""
+        否则按序号列出本页培训班（log+class_list.txt），轮询 select.txt 等用户选择。"""
         name = self._target_class
         items = self.capture_items()
         rows = []
@@ -559,54 +568,89 @@ class Bot:
                 items = self.capture_items()
                 rows = self._list_classes(items) or rows
                 self._print_class_list(rows)
-        for _try in range(5):
-            self.log.info('请输入序号（如 1）或班级名子串选择培训班；输入 n 下一页：')
+        # 文件式选择：轮询 select.txt（用户写序号/名字子串/n；n=下一页）。
+        # 不依赖控制台输入，控制台可能被最小化或隐藏。
+        base = os.path.dirname(self.shots)
+        sel_path = os.path.join(base, 'select.txt')
+        self.log.info('选择方式：向 %s 写入序号（或班级名子串）；写 n 翻页。等待中…', sel_path)
+        ans = ''
+        t0 = time.time()
+        while time.time() - t0 < 900:
             try:
-                ans = input('培训班选择: ').strip()
-            except (EOFError, KeyboardInterrupt):
-                self.handle_error('选择培训班时输入中断')
-                return
-            if not ans:
-                continue
-            if ans.lower() in ('n', 'next'):
-                if self._click_page_next(items):
-                    time.sleep(2)
-                    items = self.capture_items()
-                    rows = self._list_classes(items) or rows
-                    self._print_class_list(rows)
-                continue
-            row = None
-            if ans.isdigit():
-                idx = int(ans) - 1
-                if 0 <= idx < len(rows):
-                    row = rows[idx]
+                with open(sel_path, encoding='utf-8') as f:
+                    content = f.read().strip()
+            except OSError:
+                content = ''
+            if content and content != ans:
+                ans = content
+                try:
+                    os.remove(sel_path)  # 消费掉，允许下一次选择
+                except OSError:
+                    pass
+                break
+            time.sleep(2)
+        else:
+            self.handle_error('等待选择培训班超时（15 分钟）')
+            return
+        row = None
+        if ans.lower() in ('n', 'next'):
+            if self._click_page_next(items):
+                time.sleep(2)
+                items = self.capture_items()
+                rows = self._list_classes(items) or rows
+                self._print_class_list(rows)
+            self.log.info('已翻页，重新等待选择：向 %s 写入序号。', sel_path)
+            ans = ''
+            t0 = time.time()
+            while time.time() - t0 < 900:
+                try:
+                    with open(sel_path, encoding='utf-8') as f:
+                        content = f.read().strip()
+                except OSError:
+                    content = ''
+                if content and content != ans:
+                    ans = content
+                    try:
+                        os.remove(sel_path)
+                    except OSError:
+                        pass
+                    break
+                time.sleep(2)
             else:
-                m = [r for r in rows if ans in r[0]]
-                if len(m) == 1:
-                    row = m[0]
-            if row is None:
-                self.log.warn('输入 %r 无法匹配本页培训班。', ans)
-                continue
-            cname, anchor = row
+                self.handle_error('翻页后等待选择超时')
+                return
+        row = None
+        if ans.isdigit():
+            idx = int(ans) - 1
+            if 0 <= idx < len(rows):
+                row = rows[idx]
+        else:
+            m = [r for r in rows if ans in r[0]]
+            if len(m) == 1:
+                row = m[0]
+        if row is None:
+            self.log.warn('选择 %r 无法匹配本页培训班。', ans)
+            self.handle_error('选择无效: %r' % ans)
+            return
+        cname, anchor = row
+        cands = [it for it in items
+                 if it.text.strip() in ('学习', '进入')
+                 and abs(it.cy - anchor.cy) <= 60 and it.cx > anchor.cx]
+        if not cands:
             cands = [it for it in items
                      if it.text.strip() in ('学习', '进入')
-                     and abs(it.cy - anchor.cy) <= 60 and it.cx > anchor.cx]
-            if not cands:
-                cands = [it for it in items
-                         if it.text.strip() in ('学习', '进入')
-                         and abs(it.cy - anchor.cy) <= 60]
-            if not cands:
-                self.log.warn('培训班 %r 行内未找到学习按钮。', cname)
-                continue
-            self.click_item(min(cands, key=lambda t: t.cx))
-            got = self.wait_signature(['课程列表'], timeout=20)
-            if got is not None and self._on_course_list(got) and \
-                    self._class_on_page(got, cname):
-                self._target_class = cname
-                self.log.info('已选择培训班 %r，进入课程列表。', cname)
-                return
-            self.log.warn('点击后未进入 %r 的课程列表，重试。', cname)
-        self.handle_error('未能选择有效培训班')
+                     and abs(it.cy - anchor.cy) <= 60]
+        if not cands:
+            self.handle_error('培训班 %r 行内未找到学习按钮。' % cname)
+            return
+        self.click_item(min(cands, key=lambda t: t.cx))
+        got = self.wait_signature(['课程列表'], timeout=20)
+        if got is not None and self._on_course_list(got) and \
+                self._class_on_page(got, cname):
+            self._target_class = cname
+            self.log.info('已选择培训班 %r，进入课程列表。', cname)
+            return
+        self.handle_error('点击后未进入 %r 的课程列表。' % cname)
 
     # ---------- 专区与播放 ----------
 

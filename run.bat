@@ -11,7 +11,7 @@ rem     injection / window control from a lower-integrity process ---
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo [INFO] Admin rights needed to control the client window. UAC prompt coming...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%*' -Verb RunAs"
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%*' -Verb RunAs -WindowStyle Minimized"
     exit /b
 )
 

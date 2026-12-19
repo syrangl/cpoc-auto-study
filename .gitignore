@@ -9,4 +9,5 @@ logs/
 probe_ocr.txt
 probe_zone.txt
 ocr_now.txt
-probe_log.txt
+probe_log.txtselect.txt
+class_list.txt
