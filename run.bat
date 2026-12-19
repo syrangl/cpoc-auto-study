@@ -1,7 +1,7 @@
 @echo off
 rem ============================================================
 rem  CPOC auto-study tool launcher (UAC elevate + venv bootstrap)
-rem  usage: run.bat [selftest | selftest ops | shot | ocr | run]
+rem  usage: run.bat [selftest | selftest ops | shot | ocr | run [class name]]
 rem  NOTE: keep this file ASCII-only to avoid cmd codepage issues.
 rem ============================================================
 cd /d "%~dp0"

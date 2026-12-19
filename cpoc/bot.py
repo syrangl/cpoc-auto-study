@@ -3,12 +3,14 @@
 
 流程（对应需求步骤）：
  1-2  首页点击“中邮网院” -> 邮储银行分院
- 3    个人中心->我的培训->专业培训 悬停点击
- 4    专业培训页点击“学习” -> 学习中心
- 5-6  学习中心逐页找未完成课程（已完成 / 学习时长>课程时长）
+  3    个人中心->我的培训->专业培训 悬停点击 -> 培训班列表页
+  3.5  培训班列表页按用户输入的名字选培训班 -> 课程列表(xxzx.jsp)
+  4    课程行“学习” -> 网院课程专区
+  5-6  课程列表逐页找未完成课程（“已完成”行跳过；时间列不可靠不用）
  7-8  课程行“学习” -> 网院课程专区 -> 第一处“学习” -> 课程播放页
  9    读取学习进度与章节时长，最小化客户端等待，周期性恢复检查
  10   章节学完：关播放页、回专区刷新、继续下一节；专区学完关专区回学习中心
+  整个培训班课程学完后流程结束。
 """
 import os
 import re
@@ -60,6 +62,7 @@ class Bot:
         self._pending_course = ''    # 当前正在学习的课程名
         self._zone_complete = False  # 最近一次专区循环是否以课程完成结束
         self._zone_depth = 0         # 同一课程内“回专区->继续下一节”重入计数（防死循环）
+        self._target_class = ''      # 用户指定的培训班名（步骤3.5 选择用）
 
     # ---------- 基础 ----------
 
@@ -234,10 +237,26 @@ class Bot:
 
     def run(self):
         self.boot()
+        self._resolve_target_class()
         self.step_to_branch()
         self.step_to_train_page()
         self.study_classes()
         self.log.info('===== 全部流程结束 =====')
+
+    def _resolve_target_class(self):
+        """目标培训班：config study.target_class 或命令行参数；为空则交互输入。"""
+        name = (self.cfg.get('study', {}).get('target_class') or '').strip()
+        if not name:
+            self.log.info('未配置目标培训班，请输入要学习的培训班名称'
+                          '（如：中邮网院信息科技课程专区）：')
+            try:
+                name = input('培训班名称: ').strip()
+            except (EOFError, KeyboardInterrupt):
+                name = ''
+        if not name:
+            raise BotError('未指定目标培训班（config study.target_class 或命令行参数）')
+        self._target_class = name
+        self.log.info('目标培训班: %r', name)
 
     def step_to_branch(self):
         self.log.info('--- 步骤1-2: 首页点击“中邮网院” ---')
@@ -310,22 +329,8 @@ class Bot:
         """学习中心主循环：逐课程探测专区进度（学习中心时间列不可靠），学未完成的。"""
         for _round in range(60):  # 轮次上限兜底，防死循环
             items = self.capture_items()
-            if not self._match_sigs(items, ['学习是否完成', '学习时长']):
-                # 可能不在学习中心：在专业培训页点击行内“学习”链接进入（多次重试，
-                # 跳过表头，避免点到表头文字或标题栏残留文字）
-                entered = False
-                for _attempt in range(3):
-                    if self._click_row_link(items, '学习'):
-                        got = self.wait_signature(['学习是否完成', '学习时长'], timeout=20)
-                        if got is not None:
-                            items = got
-                            entered = True
-                            break
-                    time.sleep(2)
-                    items = self.capture_items()
-                if not entered:
-                    self.handle_error('未进入学习中心')
-                    return
+            if not self._ensure_target_class(items):
+                return
             # 逐行探测：取第一个未标完成且未跳过的课程
             target = self._scan_row_target(items)
             if target is None:
@@ -381,26 +386,72 @@ class Bot:
             texts = ' '.join(it.text for it in row)
             if '已完成' in texts:
                 continue
+            if '。' in texts:
+                continue  # 页脚说明文字（整句带句号）不是课程行
             name = max((it.text for it in row), key=len, default='')
             if name and any(dn and dn in texts for dn in self._done_courses):
                 continue
-            btns = [it for it in row if '学习' in it.text]
+            # 行内学习链接是独立短文本“学习”；页脚整句含“学习”子串不算
+            btns = [it for it in row if it.text.strip() == '学习']
             if btns:
                 return (name, btns[0])
         return None
 
-    def _click_row_link(self, items, query):
-        """点击表格行内链接：精确匹配文本，跳过表头行（以已知表头文字为基准）。"""
-        hits = vision.find_text(items, query, exact=True)
-        hdr = vision.find_text(items, '培训班名称')
-        if hdr:
-            hy = hdr[0].cy
-            hits = [h for h in hits if h.cy > hy + 20]
+    def _on_course_list(self, items):
+        """课程列表页（xxzx.jsp）判定：同时含“课程列表”标题与表头“学习是否”。
+        培训班列表页不含“课程列表”，据此区分两级页面。"""
+        return bool(vision.find_text(items, '课程列表')) and \
+            bool(vision.find_text(items, '学习是否'))
+
+    def _select_training_class(self, items, name):
+        """培训班列表页：按名字定位培训班行，点击同一行（y 相近）的行按钮。"""
+        hits = vision.find_text(items, name)
         if not hits:
             return False
-        hits.sort(key=lambda t: (t.cy, t.cx))
-        self.click_item(hits[0])
+        h = min(hits, key=lambda t: abs(t.cy))
+        cands = [it for it in items
+                 if it.text.strip() in ('学习', '进入')
+                 and abs(it.cy - h.cy) <= 40 and it.cx > h.cx]
+        if not cands:
+            cands = [it for it in items
+                     if it.text.strip() in ('学习', '进入')
+                     and abs(it.cy - h.cy) <= 40]
+        if not cands:
+            return False
+        self.click_item(min(cands, key=lambda t: t.cx))
         return True
+
+    def _ensure_target_class(self, items):
+        """确保处于目标培训班的课程列表：
+        - 在培训班列表页 -> 按名字点该班行按钮进入；
+        - 在别的培训班课程列表 -> 回导航链重新选择；
+        - 已在目标班课程列表 -> 直接通过。成功返回 True。"""
+        name = self._target_class
+        t0 = time.time()
+        while time.time() - t0 < 90:
+            if not items:
+                items = self.capture_items()
+            if self._on_course_list(items):
+                if not name or vision.find_text(items, name):
+                    return True
+                self.log.warn('当前课程列表不是目标培训班 %r，重新导航选择。', name)
+                self.step_to_branch()
+                self.step_to_train_page()
+                items = self.capture_items()
+                continue
+            if self._select_training_class(items, name):
+                self.log.info('已点击目标培训班 %r，等待课程列表。', name)
+                got = self.wait_signature(['课程列表'], timeout=20)
+                if got is not None and self._on_course_list(got) and \
+                        (not name or vision.find_text(got, name)):
+                    return True
+                self.log.warn('点击后未进入目标培训班课程列表，重试。')
+            else:
+                self.log.warn('当前页未找到目标培训班 %r，重新截屏。', name)
+            time.sleep(2)
+            items = self.capture_items()
+        self.handle_error('无法进入目标培训班 %r 的课程列表' % (name,))
+        return False
 
     # ---------- 专区与播放 ----------
 

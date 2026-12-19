@@ -3,7 +3,7 @@
 
 用法:
   python main.py selftest          诊断：窗口/权限/截屏/OCR
-  python main.py run               运行自动学习流程
+  python main.py run [培训班名]    运行自动学习流程（可选指定培训班）
   python main.py shot [tag]        截一张客户端截图用于观察
   python main.py ocr               对当前截屏做 OCR 并打印文本（调试选择器）
 """
@@ -152,6 +152,9 @@ def main():
     cfg = load_cfg()
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'selftest'
     if cmd == 'run':
+        if len(sys.argv) > 2:
+            # 命令行指定培训班名（覆盖 config study.target_class）
+            cfg.setdefault('study', {})['target_class'] = sys.argv[2]
         log = Log()
         return cmd_run(cfg, log)
     log = Log()
