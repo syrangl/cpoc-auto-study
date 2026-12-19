@@ -56,6 +56,9 @@ class Bot:
         self.shots = shots_dir
         self.hwnd = None
         self._shot_i = 0
+        self._done_courses = set()   # 已完成课程名，跳过防止死循环
+        self._pending_course = ''    # 当前正在学习的课程名
+        self._zone_complete = False  # 最近一次专区循环是否以课程完成结束
 
     # ---------- 基础 ----------
 
@@ -289,7 +292,7 @@ class Bot:
     def study_classes(self):
         """学习中心主循环：找未完成课程 -> 专区 -> 播放 -> 完成。"""
         class_filter = self.cfg.get('study', {}).get('class_name_filter', '')
-        while True:
+        for _round in range(60):  # 轮次上限兜底，防死循环
             items = self.capture_items()
             if not self._match_sigs(items, ['学习是否完成', '学习时长']):
                 # 可能不在学习中心：在专业培训页点击行内“学习”链接进入（多次重试，
@@ -325,9 +328,14 @@ class Bot:
                 self.handle_error('无法点击未完成课程的学习按钮')
                 return
             self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
-            self.study_zone()
+            completed = self.study_zone()
+            if completed and self._pending_course:
+                self._done_courses.add(self._pending_course)
+                self.log.info('课程《%s》已完成，加入跳过集合。', self._pending_course)
             if not self.cfg.get('study', {}).get('auto_next_class', False):
                 break
+        else:
+            self.log.warn('学习主循环达到轮次上限（60），退出以防死循环。')
 
     def _click_row_link(self, items, query):
         """点击表格行内链接：精确匹配文本，跳过表头行（以已知表头文字为基准）。"""
@@ -355,9 +363,12 @@ class Bot:
             texts = ' '.join(it.text for it in row)
             if '已完成' in texts:
                 continue
+            if any(dn and dn in texts for dn in self._done_courses):
+                continue
             learn = table.col_values(row, '学习时长')
             course = table.col_values(row, '课程时长')
-            if learn and course and max(learn) > max(course):
+            # 学习时长>=课程时长 视为全覆盖完成（实测 17/17 即进度 100%）
+            if learn and course and max(learn) >= max(course):
                 continue
             # 该行未完成（或数字解析失败时保守视为未完成）
             incomplete += 1
@@ -372,12 +383,16 @@ class Bot:
             texts = ' '.join(it.text for it in row)
             if '已完成' in texts:
                 continue
+            if any(dn and dn in texts for dn in self._done_courses):
+                continue
             learn = table.col_values(row, '学习时长')
             course = table.col_values(row, '课程时长')
-            if learn and course and max(learn) > max(course):
+            if learn and course and max(learn) >= max(course):
                 continue
             btns = [it for it in row if '学习' in it.text]
             if btns:
+                # 记录课程名（行内最长文本）用于完成后的跳过集合
+                self._pending_course = max((it.text for it in row), key=len, default='')
                 self.click_item(btns[0])
                 return True
         # 兜底：点第一个“学习”
@@ -387,6 +402,7 @@ class Bot:
 
     def study_zone(self):
         self.log.info('--- 步骤7-8: 网院课程专区 -> 课程播放 ---')
+        self._zone_complete = False
         items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
         if items is None:
             items = self._last_items or []
@@ -405,6 +421,7 @@ class Bot:
             self.handle_error('未进入课程播放页')
             return
         self.study_player()
+        return self._zone_complete
 
     def study_player(self):
         self.log.info('--- 步骤9: 课程播放页学习 ---')
@@ -468,12 +485,21 @@ class Bot:
         self.refresh()
         time.sleep(2)
         items = self.capture_items()
+        # 终止条件用专区页的课程级学习进度（≥99% 即课程完成）：
+        # 已完成的小节仍会显示“学习”按钮（回顾模式），按钮计数不可靠。
+        prog = self._read_progress(items)
+        if prog is not None and prog >= 99:
+            self.log.info('专区课程进度已达 %s%%，关闭专区回学习中心。', prog)
+            self._zone_complete = True
+            self.close_active_tab()
+            time.sleep(1.5)
+            return
         left = [it for it in items if it.text.strip() == '学习']
         if left:
-            self.log.info('专区仍有未完成小节（%d 个学习按钮），继续下一节。', len(left))
+            self.log.info('专区仍有小节（%d 个学习按钮），继续下一节。', len(left))
             self.study_zone_next(items)
         else:
-            self.log.info('专区小节已全部完成，关闭专区回学习中心。')
+            self.log.info('专区无学习按钮，关闭专区回学习中心。')
             self.close_active_tab()
             time.sleep(1.5)
 
