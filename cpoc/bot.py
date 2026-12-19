@@ -247,23 +247,18 @@ class Bot:
         self._resolve_target_class()
         self.step_to_branch()
         self.step_to_train_page()
+        self._choose_training_class()
         self.study_classes()
         self.log.info('===== 全部流程结束 =====')
 
     def _resolve_target_class(self):
-        """目标培训班：config study.target_class 或命令行参数；为空则交互输入。"""
+        """目标培训班：config study.target_class 或命令行参数；为空则留到列表页交互选择。"""
         name = (self.cfg.get('study', {}).get('target_class') or '').strip()
-        if not name:
-            self.log.info('未配置目标培训班，请输入要学习的培训班名称'
-                          '（如：中邮网院信息科技课程专区）：')
-            try:
-                name = input('培训班名称: ').strip()
-            except (EOFError, KeyboardInterrupt):
-                name = ''
-        if not name:
-            raise BotError('未指定目标培训班（config study.target_class 或命令行参数）')
         self._target_class = name
-        self.log.info('目标培训班: %r', name)
+        if name:
+            self.log.info('配置指定目标培训班: %r', name)
+        else:
+            self.log.info('未指定培训班：将在培训班列表页列出供选择（也可用命令行参数指定）')
 
     def step_to_branch(self):
         self.log.info('--- 步骤1-2: 进入邮储银行分院页 ---')
@@ -429,18 +424,23 @@ class Bot:
             bool(vision.find_text(items, '学习是否'))
 
     def _select_training_class(self, items, name):
-        """培训班列表页：按名字定位培训班行，点击同一行（y 相近）的行按钮。"""
-        hits = vision.find_text(items, name)
-        if not hits:
+        """培训班列表页：定位培训班行并点击其行按钮。
+        班级名在表格单元格里会换行，OCR 拆成多段（如“中邮网院信息科技课”+“程专区…”），
+        整名子串匹配不到；改用 >=6 字的双向包含片段定位行，再点同一行的“学习”。"""
+        frags = [it for it in items
+                 if len(it.text.strip()) >= 6
+                 and (it.text.strip() in name or name in it.text.strip())]
+        if not frags:
             return False
-        h = min(hits, key=lambda t: abs(t.cy))
+        h = min(frags, key=lambda t: t.cy)
+        # 行高约 140px，容差 60 足以覆盖换行的多段名字，又不会邻行误匹配
         cands = [it for it in items
                  if it.text.strip() in ('学习', '进入')
-                 and abs(it.cy - h.cy) <= 40 and it.cx > h.cx]
+                 and abs(it.cy - h.cy) <= 60 and it.cx > h.cx]
         if not cands:
             cands = [it for it in items
                      if it.text.strip() in ('学习', '进入')
-                     and abs(it.cy - h.cy) <= 40]
+                     and abs(it.cy - h.cy) <= 60]
         if not cands:
             return False
         self.click_item(min(cands, key=lambda t: t.cx))
@@ -457,7 +457,7 @@ class Bot:
             if not items:
                 items = self.capture_items()
             if self._on_course_list(items):
-                if not name or vision.find_text(items, name):
+                if not name or self._class_on_page(items, name):
                     return True
                 self.log.warn('当前课程列表不是目标培训班 %r，重新导航选择。', name)
                 self.step_to_branch()
@@ -468,7 +468,7 @@ class Bot:
                 self.log.info('已点击目标培训班 %r，等待课程列表。', name)
                 got = self.wait_signature(['课程列表'], timeout=20)
                 if got is not None and self._on_course_list(got) and \
-                        (not name or vision.find_text(got, name)):
+                        (not name or self._class_on_page(got, name)):
                     return True
                 self.log.warn('点击后未进入目标培训班课程列表，重试。')
             else:
@@ -477,6 +477,136 @@ class Bot:
             items = self.capture_items()
         self.handle_error('无法进入目标培训班 %r 的课程列表' % (name,))
         return False
+
+    # ---------- 培训班选择 ----------
+
+    def _class_on_page(self, items, name):
+        """页面上是否能看到该培训班：整名匹配，或 >=6 字名字片段匹配
+        （列表页班级名换行拆段、课程列表页绿框为整名，两种都要认）。"""
+        if vision.find_text(items, name):
+            return True
+        for it in items:
+            t = it.text.strip()
+            if len(t) >= 6 and (t in name or name in t):
+                return True
+        return False
+
+    def _list_classes(self, items):
+        """解析培训班列表页：返回 [(展示名, 行锚点item), ...]，按页面顺序。
+        班级名单元格换行会被 OCR 拆成多段，按 y 聚类拼回整名（去掉尾部状态徽章）。"""
+        hdr = vision.find_text(items, '培训班名称')
+        subj = vision.find_text(items, '所属专业')
+        if not hdr:
+            return []
+        hy = hdr[0].cy
+        x0 = hdr[0].cx - 40
+        x1 = (subj[0].cx - 10) if subj else (hdr[0].cx + 400)
+        frags = [it for it in items
+                 if x0 <= it.cx <= x1 and it.cy > hy + 20 and it.text.strip()]
+        frags.sort(key=lambda t: t.cy)
+        clusters = []
+        for it in frags:
+            if clusters and it.cy - clusters[-1][-1].cy > 60:
+                clusters.append([])
+            clusters[-1].append(it)
+        rows = []
+        for cl in clusters:
+            name = ''.join(it.text.strip() for it in cl)
+            for suf in ('即将结束', '已结束', '即将开始', '未开始'):
+                while name.endswith(suf):
+                    name = name[:-len(suf)]
+            if name:
+                rows.append((name, cl[0]))
+        return rows
+
+    def _print_class_list(self, rows):
+        self.log.info('培训班列表（本页 %d 个）：', len(rows))
+        for i, (name, _anchor) in enumerate(rows, 1):
+            self.log.info('  %d. %s', i, name)
+
+    def _click_page_next(self, items):
+        return self.click_text(items, '下一页')
+
+    def _choose_training_class(self):
+        """步骤3.5：确定目标培训班。配置/参数有名字则直接选择（含翻页）；
+        否则按序号列出本页培训班，交互输入序号或名字子串选择。"""
+        name = self._target_class
+        items = self.capture_items()
+        rows = []
+        for _ in range(3):
+            rows = self._list_classes(items)
+            if rows:
+                break
+            time.sleep(2)
+            items = self.capture_items()
+        if not rows:
+            self.handle_error('无法解析培训班列表页')
+            return
+        self._print_class_list(rows)
+        if name:
+            for page in range(4):
+                if self._select_training_class(items, name):
+                    got = self.wait_signature(['课程列表'], timeout=20)
+                    if got is not None and self._on_course_list(got) and \
+                            self._class_on_page(got, name):
+                        self.log.info('已按配置选择培训班 %r。', name)
+                        return
+                    self.log.warn('配置班级 %r 点击后未进入其课程列表，转交互选择。', name)
+                    break
+                if not self._click_page_next(items):
+                    break
+                time.sleep(2)
+                items = self.capture_items()
+                rows = self._list_classes(items) or rows
+                self._print_class_list(rows)
+        for _try in range(5):
+            self.log.info('请输入序号（如 1）或班级名子串选择培训班；输入 n 下一页：')
+            try:
+                ans = input('培训班选择: ').strip()
+            except (EOFError, KeyboardInterrupt):
+                self.handle_error('选择培训班时输入中断')
+                return
+            if not ans:
+                continue
+            if ans.lower() in ('n', 'next'):
+                if self._click_page_next(items):
+                    time.sleep(2)
+                    items = self.capture_items()
+                    rows = self._list_classes(items) or rows
+                    self._print_class_list(rows)
+                continue
+            row = None
+            if ans.isdigit():
+                idx = int(ans) - 1
+                if 0 <= idx < len(rows):
+                    row = rows[idx]
+            else:
+                m = [r for r in rows if ans in r[0]]
+                if len(m) == 1:
+                    row = m[0]
+            if row is None:
+                self.log.warn('输入 %r 无法匹配本页培训班。', ans)
+                continue
+            cname, anchor = row
+            cands = [it for it in items
+                     if it.text.strip() in ('学习', '进入')
+                     and abs(it.cy - anchor.cy) <= 60 and it.cx > anchor.cx]
+            if not cands:
+                cands = [it for it in items
+                         if it.text.strip() in ('学习', '进入')
+                         and abs(it.cy - anchor.cy) <= 60]
+            if not cands:
+                self.log.warn('培训班 %r 行内未找到学习按钮。', cname)
+                continue
+            self.click_item(min(cands, key=lambda t: t.cx))
+            got = self.wait_signature(['课程列表'], timeout=20)
+            if got is not None and self._on_course_list(got) and \
+                    self._class_on_page(got, cname):
+                self._target_class = cname
+                self.log.info('已选择培训班 %r，进入课程列表。', cname)
+                return
+            self.log.warn('点击后未进入 %r 的课程列表，重试。', cname)
+        self.handle_error('未能选择有效培训班')
 
     # ---------- 专区与播放 ----------
 
