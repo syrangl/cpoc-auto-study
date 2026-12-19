@@ -18,7 +18,7 @@
     "auto_next_class": false,
     "class_name_filter": ""
   },
-  "pause_on_error": true,
+  "pause_on_error": false,
   "ocr": {
     "backend": "auto"
   }

@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
+import os
 import sys
 import time
 
 
 class Log:
     def __init__(self, path=None):
+        if path:
+            d = os.path.dirname(path)
+            if d:
+                os.makedirs(d, exist_ok=True)
         self.f = open(path, 'a', encoding='utf-8') if path else None
 
     def _emit(self, level, msg):
