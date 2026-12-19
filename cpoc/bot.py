@@ -134,6 +134,9 @@ class Bot:
         img = (data, stride, w, h)
         items = vision.ocr(img, region=region,
                            backend=self.cfg.get('ocr', {}).get('backend', 'auto'))
+        # 过滤标题栏文字（形如“X-中邮网院学习客户端”）：它不是页面内容，
+        # 且会残留过期页面名，混入点击/悬停目标会造成误点。
+        items = [it for it in items if '学习客户端' not in it.text]
         return self._shift(items, ox, oy)
 
     # ---------- 交互 ----------
@@ -234,7 +237,16 @@ class Bot:
 
     def step_to_branch(self):
         self.log.info('--- 步骤1-2: 首页点击“中邮网院” ---')
-        items = self.wait_signature(['常用功能', '培训分院'], timeout=15)
+        items = self.wait_signature(['常用功能', '培训分院'], timeout=8)
+        if items is None:
+            # 可能不在首页：点击标签栏“中邮网院”标签回首页（视觉来源，不用标题）
+            items = self.capture_items()
+            hits = vision.find_text(self._tabs_items(items), TAB_HOME, exact=True)
+            if hits:
+                self.log.info('不在首页，点击标签栏 %r 返回首页。', TAB_HOME)
+                self.click_item(hits[0])
+                time.sleep(2)
+                items = self.wait_signature(['常用功能', '培训分院'], timeout=15)
         if items is None:
             self.handle_error('首页未就绪')
             return
@@ -280,10 +292,19 @@ class Bot:
         while True:
             items = self.capture_items()
             if not self._match_sigs(items, ['学习是否完成', '学习时长']):
-                # 可能不在学习中心：尝试从专业培训点学习
-                self.click_text(items, '学习')
-                items = self.wait_signature(['学习是否完成', '学习时长'], timeout=20)
-                if items is None:
+                # 可能不在学习中心：在专业培训页点击行内“学习”链接进入（多次重试，
+                # 跳过表头，避免点到表头文字或标题栏残留文字）
+                entered = False
+                for _attempt in range(3):
+                    if self._click_row_link(items, '学习'):
+                        got = self.wait_signature(['学习是否完成', '学习时长'], timeout=20)
+                        if got is not None:
+                            items = got
+                            entered = True
+                            break
+                    time.sleep(2)
+                    items = self.capture_items()
+                if not entered:
                     self.handle_error('未进入学习中心')
                     return
             done = self._center_done(items)
@@ -307,6 +328,19 @@ class Bot:
             self.study_zone()
             if not self.cfg.get('study', {}).get('auto_next_class', False):
                 break
+
+    def _click_row_link(self, items, query):
+        """点击表格行内链接：精确匹配文本，跳过表头行（以已知表头文字为基准）。"""
+        hits = vision.find_text(items, query, exact=True)
+        hdr = vision.find_text(items, '培训班名称')
+        if hdr:
+            hy = hdr[0].cy
+            hits = [h for h in hits if h.cy > hy + 20]
+        if not hits:
+            return False
+        hits.sort(key=lambda t: (t.cy, t.cx))
+        self.click_item(hits[0])
+        return True
 
     def _center_done(self, items):
         """返回 (本页是否全部完成, 是否还有下一页) 中需要的信息：
