@@ -56,8 +56,10 @@ def ocr(img, region=None, backend=None):
         arr = _read_png_as_np(img)
     else:
         data, stride, w, h = img
+        if w <= 0 or h <= 0 or stride < w * 3:
+            raise ValueError('无效截屏维度: stride=%s w=%s h=%s' % (stride, w, h))
         arr = np.frombuffer(data, dtype=np.uint8)[:stride * h]
-        arr = arr.reshape(h, stride)[:, :w * 3].reshape(h, w, 3)
+        arr = np.ascontiguousarray(arr.reshape(h, stride)[:, :w * 3]).reshape(h, w, 3)
     if region is not None:
         x0, y0, x1, y1 = region
         arr = arr[y0:y1, x0:x1]

@@ -102,8 +102,12 @@ class Bot:
         return taskbar_restore(self.hwnd, self.log, self.cfg)
 
     def capture_items(self, region=None):
-        """置前 -> 截屏 -> OCR。黑屏自动重试。"""
-        self.ensure_front()
+        """置前 -> 截屏 -> OCR。置前失败或黑屏自动重试。"""
+        if not self.ensure_front():
+            p = self.shot('front_fail')
+            self.log.error('客户端无法置前，截屏内容不可信: %s', p)
+            self.handle_error('客户端无法置前（被其他窗口遮挡），请手动将客户端置于前台')
+            return []
         for attempt in range(3):
             data, stride, w, h = win.capture_window(self.hwnd)
             if not win.is_black_frame(data, stride, w, h):
@@ -169,10 +173,12 @@ class Bot:
         return False
 
     def _tabs(self, items):
-        """从窗口顶部条识别已打开的标签页。"""
+        """从窗口顶部条识别已打开的标签页。
+        排除标题栏文字（形如“X-中邮网院学习客户端”）：标题会残留过期页面名，
+        不得作为标签或页面依据。"""
         r = win.get_window_rect(self.hwnd)
         strip = (0, 0, r.width, int(r.height * 0.16))
-        top = [it for it in items if it.cy < strip[3]]
+        top = [it for it in items if it.cy < strip[3] and '学习客户端' not in it.text]
         known = [TAB_HOME, TAB_BRANCH, TAB_TRAIN, TAB_CENTER, TAB_ZONE, TAB_PLAYER]
         found = []
         for name in known:
@@ -427,7 +433,8 @@ class Bot:
 
     def _tabs_items(self, items):
         r = win.get_window_rect(self.hwnd)
-        return [it for it in items if it.cy < r.height * 0.16]
+        return [it for it in items
+                if it.cy < r.height * 0.16 and '学习客户端' not in it.text]
 
     def _read_progress(self, items):
         for it in items:

@@ -27,6 +27,7 @@ MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0
 MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
 MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x8000, 0x4000
 KEYEVENTF_KEYUP = 0x0002
+SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT = 0x2000, 0x2001
 
 VK_ALT, VK_SPACE, VK_CTRL, VK_W, VK_F5 = 0x12, 0x20, 0x11, 0x57, 0x73
 VK_N, VK_X = 0x4E, 0x58
@@ -166,23 +167,45 @@ def restore_placement(hwnd, wp):
 
 
 def _bring_to_front(hwnd):
-    fg = user32.GetForegroundWindow()
-    attached_tid = 0
-    try:
-        if fg and fg != hwnd:
-            fg_pid = wt.DWORD()
-            fg_tid = user32.GetWindowThreadProcessId(fg, ctypes.byref(fg_pid))
-            my_tid = kernel32.GetCurrentThreadId()
-            if fg_tid and fg_tid != my_tid:
-                if user32.AttachThreadInput(my_tid, fg_tid, True):
-                    attached_tid = fg_tid
-        user32.SetForegroundWindow(hwnd)
-        user32.BringWindowToTop(hwnd)
-        time.sleep(0.15)
-    finally:
-        if attached_tid:
-            user32.AttachThreadInput(kernel32.GetCurrentThreadId(),
-                                     attached_tid, False)
+    """多策略置前，逐级加码：
+    1) AttachThreadInput + SetForegroundWindow
+    2) 附加模拟 Alt 按键（解锁前台锁，系统视为用户输入）
+    3) 临时置前台锁超时为 0
+    """
+    for attempt in range(3):
+        if user32.GetForegroundWindow() == hwnd:
+            return
+        fg = user32.GetForegroundWindow()
+        attached_tid = 0
+        try:
+            if fg and fg != hwnd:
+                fg_pid = wt.DWORD()
+                fg_tid = user32.GetWindowThreadProcessId(fg, ctypes.byref(fg_pid))
+                my_tid = kernel32.GetCurrentThreadId()
+                if fg_tid and fg_tid != my_tid:
+                    if user32.AttachThreadInput(my_tid, fg_tid, True):
+                        attached_tid = fg_tid
+            if attempt >= 1:
+                user32.keybd_event(VK_ALT, 0, 0, 0)
+                user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP, 0)
+            if attempt >= 2:
+                old = wt.DWORD()
+                user32.SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0,
+                                             ctypes.byref(old), 0)
+                user32.SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, 0, 0)
+                try:
+                    user32.SetForegroundWindow(hwnd)
+                finally:
+                    user32.SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0,
+                                                 old, 0)
+            else:
+                user32.SetForegroundWindow(hwnd)
+            user32.BringWindowToTop(hwnd)
+            time.sleep(0.2)
+        finally:
+            if attached_tid:
+                user32.AttachThreadInput(kernel32.GetCurrentThreadId(),
+                                         attached_tid, False)
 
 
 def ensure_visible_maximized(hwnd, maximize=True):
@@ -194,7 +217,11 @@ def ensure_visible_maximized(hwnd, maximize=True):
         user32.ShowWindow(hwnd, SW_MAXIMIZE)
         time.sleep(0.4)
     user32.ShowWindow(hwnd, SW_SHOW)
-    _bring_to_front(hwnd)
+    for _ in range(3):
+        _bring_to_front(hwnd)
+        if foreground_hwnd() == hwnd:
+            return True
+        time.sleep(0.3)
     return foreground_hwnd() == hwnd
 
 
@@ -282,8 +309,17 @@ def capture_region(x, y, w, h):
 
 
 def capture_window(hwnd):
-    """截客户端窗口，返回 (data, stride, w, h)，已裁剪到虚拟屏幕内。"""
+    """截客户端窗口，返回 (data, stride, w, h)，已裁剪到虚拟屏幕内。
+    最小化窗口的 GetWindowRect 为 (-32000,-32000)：先尝试恢复，仍无效则抛错，
+    避免把垃圾矩形传入截屏。
+    """
+    if _rect_invalid(hwnd):
+        if not restore_verified(hwnd):
+            raise RuntimeError('客户端窗口处于最小化/异常位置且恢复失败，无法截屏。')
+        time.sleep(0.4)
     r = get_window_rect(hwnd)
+    if _rect_invalid(hwnd):
+        raise RuntimeError('客户端窗口矩形异常（最小化或离屏）：%s' % (r,))
     vx = user32.GetSystemMetrics(76)
     vy = user32.GetSystemMetrics(77)
     vw = user32.GetSystemMetrics(78)
@@ -292,8 +328,22 @@ def capture_window(hwnd):
     y0 = max(r.top, vy)
     x1 = min(r.right, vx + vw)
     y1 = min(r.bottom, vy + vh)
+    if x1 - x0 <= 0 or y1 - y0 <= 0:
+        raise RuntimeError('窗口与虚拟屏幕无交集，无法截屏：%s' % (r,))
     data, stride = capture_region(x0, y0, x1 - x0, y1 - y0)
     return data, stride, x1 - x0, y1 - y0
+
+
+def _rect_invalid(hwnd):
+    """最小化/异常窗口检测：is_minimized 或矩形坐标为 -32000 系列/尺寸非正。"""
+    try:
+        if is_minimized(hwnd):
+            return True
+        r = get_window_rect(hwnd)
+        return (r.left <= -30000 or r.top <= -30000
+                or r.right - r.left <= 0 or r.bottom - r.top <= 0)
+    except Exception:
+        return True
 
 
 def image_stats(data, stride, w, h, step=8):

@@ -6,3 +6,4 @@ __pycache__/
 # 运行时输出
 shots/
 logs/
+probe_ocr.txt
