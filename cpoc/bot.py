@@ -290,8 +290,7 @@ class Bot:
             self.handle_error('未进入专业培训页')
 
     def study_classes(self):
-        """学习中心主循环：找未完成课程 -> 专区 -> 播放 -> 完成。"""
-        class_filter = self.cfg.get('study', {}).get('class_name_filter', '')
+        """学习中心主循环：逐课程探测专区进度（学习中心时间列不可靠），学未完成的。"""
         for _round in range(60):  # 轮次上限兜底，防死循环
             items = self.capture_items()
             if not self._match_sigs(items, ['学习是否完成', '学习时长']):
@@ -310,28 +309,48 @@ class Bot:
                 if not entered:
                     self.handle_error('未进入学习中心')
                     return
-            done = self._center_done(items)
-            if done is None:
-                break  # 无下一页，本班完成
-            if done:
-                self.log.info('本页课程已全部完成，翻页。')
+            # 逐行探测：取第一个未标完成且未跳过的课程
+            table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+            target = None
+            for _y, row in (table.rows if table.headers else []):
+                texts = ' '.join(it.text for it in row)
+                if '已完成' in texts:
+                    continue
+                name = max((it.text for it in row), key=len, default='')
+                if name and any(dn and dn in texts for dn in self._done_courses):
+                    continue
+                btns = [it for it in row if '学习' in it.text]
+                if btns:
+                    target = (name, btns[0])
+                    break
+            if target is None:
+                self.log.info('本页无可学课程，翻页。')
                 items = self._last_items
                 if not self.click_text(items, '下一页') and not self.click_text(items, '下页'):
                     self.log.info('没有下一页，本培训班完成。')
                     break
                 time.sleep(2.5)
                 continue
-            # 有未完成课程：点击该行的“学习”
-            self.log.info('发现未完成课程，点击学习。')
-            items = self._last_items
-            if not self._click_incomplete_row(items):
-                self.handle_error('无法点击未完成课程的学习按钮')
+            name, btn = target
+            self._pending_course = name
+            self.log.info('课程《%s》：点击行内学习，探测专区进度。', name)
+            self.click_item(btn)
+            items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
+            if items is None:
+                self.handle_error('点击学习后未进入专区')
                 return
-            self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
-            completed = self.study_zone()
-            if completed and self._pending_course:
-                self._done_courses.add(self._pending_course)
-                self.log.info('课程《%s》已完成，加入跳过集合。', self._pending_course)
+            prog = self._read_progress(items)
+            self.log.info('专区课程进度: %s', prog)
+            if prog is not None and prog >= 99:
+                self.log.info('课程《%s》已完成，跳过。', name)
+                self._done_courses.add(name)
+                self.close_active_tab()
+                time.sleep(1.5)
+                continue
+            completed = self.study_zone(items)
+            if completed and name:
+                self._done_courses.add(name)
+                self.log.info('课程《%s》学习完成，加入跳过集合。', name)
             if not self.cfg.get('study', {}).get('auto_next_class', False):
                 break
         else:
@@ -350,60 +369,13 @@ class Bot:
         self.click_item(hits[0])
         return True
 
-    def _center_done(self, items):
-        """返回 (本页是否全部完成, 是否还有下一页) 中需要的信息：
-        简化：返回 True=全完成, None=无法判定且无下一页, False=有未完成。"""
-        r = win.get_window_rect(self.hwnd)
-        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
-        if not table.headers:
-            return False
-        has_next = bool(vision.find_text(items, '下一页'))
-        incomplete = 0
-        for _y, row in table.rows:
-            texts = ' '.join(it.text for it in row)
-            if '已完成' in texts:
-                continue
-            if any(dn and dn in texts for dn in self._done_courses):
-                continue
-            learn = table.col_values(row, '学习时长')
-            course = table.col_values(row, '课程时长')
-            # 学习时长>=课程时长 视为全覆盖完成（实测 17/17 即进度 100%）
-            if learn and course and max(learn) >= max(course):
-                continue
-            # 该行未完成（或数字解析失败时保守视为未完成）
-            incomplete += 1
-        if incomplete == 0:
-            return True
-        return False
-
-    def _click_incomplete_row(self, items):
-        r = win.get_window_rect(self.hwnd)
-        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
-        for _y, row in table.rows:
-            texts = ' '.join(it.text for it in row)
-            if '已完成' in texts:
-                continue
-            if any(dn and dn in texts for dn in self._done_courses):
-                continue
-            learn = table.col_values(row, '学习时长')
-            course = table.col_values(row, '课程时长')
-            if learn and course and max(learn) >= max(course):
-                continue
-            btns = [it for it in row if '学习' in it.text]
-            if btns:
-                # 记录课程名（行内最长文本）用于完成后的跳过集合
-                self._pending_course = max((it.text for it in row), key=len, default='')
-                self.click_item(btns[0])
-                return True
-        # 兜底：点第一个“学习”
-        return self.click_text(items, '学习', exact=True)
-
     # ---------- 专区与播放 ----------
 
-    def study_zone(self):
+    def study_zone(self, items=None):
         self.log.info('--- 步骤7-8: 网院课程专区 -> 课程播放 ---')
         self._zone_complete = False
-        items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
+        if items is None:
+            items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
         if items is None:
             items = self._last_items or []
         # 点击第一处“学习”打开播放页
@@ -450,29 +422,33 @@ class Bot:
             if prog is not None and prog >= 99:
                 if cur:
                     visited.add(cur)
+                chapters = self._chapter_items(items)
+                if chapters and all(c.text in visited for c in chapters):
+                    self.log.info('章节列表全部小节已学完（%d 个）。', len(chapters))
+                    break
                 advance += 1
                 if advance > 300:
                     self.log.warn('小节切换次数超过上限，结束本课程学习。')
                     break
-                if not self._click_next_section(items):
-                    self.log.info('无“下节”按钮，全部小节已学完。')
+                # 切到下一小节：播放完毕弹窗“下一个” > 章节列表下一未学项 > 顶栏“下一节”
+                switched = False
+                if self._click_popup_next(items):
+                    self.log.info('点击播放完毕弹窗的“下一个”。')
+                    switched = True
+                else:
+                    nxt = self._next_chapter_item(items, visited)
+                    if nxt is not None:
+                        self.log.info('点击章节列表下一小节: %s', nxt.text)
+                        self.click_item(nxt)
+                        switched = True
+                    elif self._click_next_section(items):
+                        self.log.info('点击顶栏“下一节”。')
+                        switched = True
+                if not switched:
+                    self.log.info('无法切换小节，结束本课程学习。')
                     break
-                fp1 = self._list_fingerprint(items)
                 time.sleep(4)
-                items2 = self.capture_items()
-                cur2 = self._blue_section(items2)
-                fp2 = self._list_fingerprint(items2)
-                if cur2 is not None and cur2 == cur:
-                    self.log.info('点“下节”未切换小节，全部小节已学完。')
-                    break
-                if cur2 is not None and cur2 in visited:
-                    self.log.info('切回已学小节（%s），本课程小节已全部学完。', cur2)
-                    break
-                if fp1 is not None and fp2 is not None and fp1 == fp2:
-                    self.log.info('章节列表无变化，全部小节已学完。')
-                    break
-                self.log.info('已切换到小节: %s', cur2)
-                last_prog = self._read_progress(items2)
+                last_prog = self._read_progress(self.capture_items())
                 stall = 0
                 continue
             if prog is not None and prog == last_prog:
@@ -540,23 +516,49 @@ class Bot:
         except Exception:
             return None
         arr = vision.rgb_array((data, stride, w, h))
-        return vision.blue_item(arr, items, ox + int(w * 0.75), dx=ox, dy=oy)
+        # 限定章节面板 y 带（排除顶部标签栏与底部进度栏），并过滤已知标签名
+        y_lo = oy + int(h * 0.15)
+        y_hi = oy + int(h * 0.90)
+        tabs = (TAB_HOME, TAB_BRANCH, TAB_TRAIN, TAB_CENTER, TAB_ZONE, TAB_PLAYER)
+        cand = [it for it in items
+                if y_lo <= it.cy <= y_hi and it.text.strip() not in tabs]
+        return vision.blue_item(arr, cand, ox + int(w * 0.75), dx=ox, dy=oy)
 
-    def _list_fingerprint(self, items):
-        """右侧章节列表区域像素指纹：判断点“下节”后列表是否发生变化。"""
+    def _chapter_items(self, items):
+        """右侧章节列表条目（带“（N分钟）”），按 y 排序即播放顺序。"""
+        try:
+            data, stride, w, h, ox, oy = self._cap()
+            x_lo = ox + int(w * 0.78)
+        except Exception:
+            return []
+        pat = re.compile(r'[（(]\s*\d+\s*分钟\s*[)）]')
+        out = [it for it in items if it.cx >= x_lo and pat.search(it.text)]
+        out.sort(key=lambda t: t.cy)
+        return out
+
+    def _next_chapter_item(self, items, visited):
+        """章节列表中第一个未学完的小节条目。"""
+        for c in self._chapter_items(items):
+            if c.text not in visited:
+                return c
+        return None
+
+    def _click_popup_next(self, items):
+        """播放完毕弹窗中的“下一个”按钮（弹窗居中；顶栏为“上一节/下一节”不含此词）。"""
         try:
             data, stride, w, h, ox, oy = self._cap()
         except Exception:
-            return None
-        arr = vision.rgb_array((data, stride, w, h))
-        if arr is None:
-            return None
-        import hashlib
-        x0 = int(w * 0.78)
-        y0 = int(h * 0.10)
-        y1 = int(h * 0.85)
-        patch = arr[y0:y1, x0:w, ::4]
-        return hashlib.md5(patch.tobytes()).hexdigest()
+            return False
+        y0 = oy + int(h * 0.25)
+        y1 = oy + int(h * 0.75)
+        x0 = ox + int(w * 0.30)
+        x1 = ox + int(w * 0.70)
+        hits = [it for it in items
+                if '下一个' in it.text and y0 <= it.cy <= y1 and x0 <= it.cx <= x1]
+        if not hits:
+            return False
+        self.click_item(max(hits, key=lambda t: t.cx))
+        return True
 
     def _click_next_section(self, items):
         """点击播放页右上“下节”（“上一节下节”合并项按 75% 宽处点击）。"""
