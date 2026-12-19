@@ -309,7 +309,9 @@ def capture_region(x, y, w, h):
 
 
 def capture_window(hwnd):
-    """截客户端窗口，返回 (data, stride, w, h)，已裁剪到虚拟屏幕内。
+    """截客户端窗口，返回 (data, stride, w, h, ox, oy)，已裁剪到虚拟屏幕内。
+    ox/oy 为截屏左上角的屏幕绝对坐标：OCR 得到的坐标需加上 (ox, oy)
+    才是屏幕坐标（窗口最大化时矩形常为 (-13,-13,...)，不可省略）。
     最小化窗口的 GetWindowRect 为 (-32000,-32000)：先尝试恢复，仍无效则抛错，
     避免把垃圾矩形传入截屏。
     """
@@ -331,7 +333,7 @@ def capture_window(hwnd):
     if x1 - x0 <= 0 or y1 - y0 <= 0:
         raise RuntimeError('窗口与虚拟屏幕无交集，无法截屏：%s' % (r,))
     data, stride = capture_region(x0, y0, x1 - x0, y1 - y0)
-    return data, stride, x1 - x0, y1 - y0
+    return data, stride, x1 - x0, y1 - y0, x0, y0
 
 
 def _rect_invalid(hwnd):

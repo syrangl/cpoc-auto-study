@@ -74,15 +74,29 @@ class Bot:
         os.makedirs(self.shots, exist_ok=True)
         self._shot_i += 1
         path = os.path.join(self.shots, '%02d_%s.png' % (self._shot_i, tag))
-        data, w, h = self._cap()
-        if data is None:
+        try:
+            data, stride, w, h, ox, oy = self._cap()
+        except Exception as e:
+            self.log.warn('截图失败(%s): %r', tag, e)
             return None
-        win.save_png(path, w, h, data[0], data[1])
+        win.save_png(path, w, h, data, stride)
         return path
 
     def _cap(self):
-        """截客户端窗口，返回 (data, stride, w, h) 或 (None,...)。"""
+        """截客户端窗口，返回 (data, stride, w, h, ox, oy)。
+        ox/oy 为截屏原点（屏幕绝对坐标），OCR 坐标需加此偏移才是屏幕坐标。"""
         return win.capture_window(self.hwnd)
+
+    @staticmethod
+    def _shift(items, dx, dy):
+        """把截屏相对坐标平移为屏幕绝对坐标。"""
+        if not dx and not dy:
+            return items
+        for it in items:
+            it.x0 += dx; it.x1 += dx; it.y0 += dy; it.y1 += dy
+            it.cx += dx; it.cy += dy
+            it.box = [[p[0] + dx, p[1] + dy] for p in it.box]
+        return items
 
     def ensure_front(self):
         if win.is_minimized(self.hwnd):
@@ -109,7 +123,7 @@ class Bot:
             self.handle_error('客户端无法置前（被其他窗口遮挡），请手动将客户端置于前台')
             return []
         for attempt in range(3):
-            data, stride, w, h = win.capture_window(self.hwnd)
+            data, stride, w, h, ox, oy = win.capture_window(self.hwnd)
             if not win.is_black_frame(data, stride, w, h):
                 break
             self.log.warn('检测到黑遮罩，重试截屏 %d', attempt + 1)
@@ -118,16 +132,17 @@ class Bot:
             self.log.error('连续黑屏，跳过本次识别。')
             return []
         img = (data, stride, w, h)
-        return vision.ocr(img, region=region,
-                          backend=self.cfg.get('ocr', {}).get('backend', 'auto'))
+        items = vision.ocr(img, region=region,
+                           backend=self.cfg.get('ocr', {}).get('backend', 'auto'))
+        return self._shift(items, ox, oy)
 
     # ---------- 交互 ----------
 
-    def click_item(self, it):
+    def click_item(self, it, dy=0):
         if win.foreground_hwnd() != self.hwnd:
             self.ensure_front()
-        self.log.info('点击 %r @ (%d,%d)', it.text, it.cx, it.cy)
-        win.mouse_click(it.cx, it.cy)
+        self.log.info('点击 %r @ (%d,%d)', it.text, it.cx, it.cy + dy)
+        win.mouse_click(it.cx, it.cy + dy)
 
     def click_text(self, items, query, exact=False, index=0):
         hits = vision.find_text(items, query, exact=exact)
@@ -227,12 +242,14 @@ class Bot:
         # 排除顶部标签栏的候选（cy 靠上），优先页面图标
         body = [h for h in hits if h.cy > win.get_window_rect(self.hwnd).height * 0.2]
         for cand in body or hits:
-            self.click_item(cand)
-            time.sleep(2)
-            items2 = self.wait_signature(['tab:%s' % TAB_BRANCH, '个人中心'], timeout=15)
-            if items2 is not None:
-                self.log.info('已进入邮储银行分院页')
-                return
+            # 先点文字本身；不跳转则点文字上方的图标区域（常见网格布局：图在上、字在下）
+            for dy in (0, -70):
+                self.click_item(cand, dy=dy)
+                time.sleep(2)
+                items2 = self.wait_signature(['tab:%s' % TAB_BRANCH, '个人中心'], timeout=15)
+                if items2 is not None:
+                    self.log.info('已进入邮储银行分院页')
+                    return
             self.log.warn('点击 %r 未跳转，尝试下一个候选', cand.text)
         self.handle_error('无法进入邮储银行分院页')
 

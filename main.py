@@ -46,7 +46,7 @@ def cmd_selftest(cfg, log):
              win.user32.GetSystemMetrics(78), win.user32.GetSystemMetrics(79),
              win.get_window_rect(hwnd))
     # 截屏（不置前，仅观察当前可见性）
-    data, stride, w, h = win.capture_window(hwnd)
+    data, stride, w, h, ox, oy = win.capture_window(hwnd)
     mean, var = win.image_stats(data, stride, w, h)
     log.info('截屏平均亮度=%.1f 方差=%.1f 黑遮罩=%s', mean, var,
              win.is_black_frame(data, stride, w, h))
@@ -71,7 +71,7 @@ def cmd_shot(cfg, log, tag='shot'):
         return 1
     win.ensure_visible_maximized(hwnd, maximize=True)
     time.sleep(1.0)
-    data, stride, w, h = win.capture_window(hwnd)
+    data, stride, w, h, ox, oy = win.capture_window(hwnd)
     os.makedirs(os.path.join(BASE, 'shots'), exist_ok=True)
     p = os.path.join(BASE, 'shots', '%s.png' % tag)
     win.save_png(p, w, h, data, stride)
@@ -83,8 +83,9 @@ def cmd_ocr(cfg, log):
     hwnd = get_hwnd(cfg, log)
     if not hwnd:
         return 1
-    data, stride, w, h = win.capture_window(hwnd)
+    data, stride, w, h, ox, oy = win.capture_window(hwnd)
     items = vision.ocr((data, stride, w, h))
+    Bot._shift(items, ox, oy)  # 输出屏幕绝对坐标，便于与点击坐标对照
     for it in sorted(items, key=lambda t: (round(t.cy / 10), t.cx)):
         log.info('(%4d,%4d) %s', it.cx, it.cy, it.text)
     return 0
@@ -97,7 +98,8 @@ def cmd_run(cfg, log):
         bot.run()
         return 0
     except Exception as e:
-        log.error('运行异常: %r', e)
+        import traceback
+        log.error('运行异常: %r\n%s', e, traceback.format_exc())
         return 1
 
 
