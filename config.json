@@ -15,7 +15,7 @@
     "stall_unminimize_after": 3
   },
   "study": {
-    "auto_next_class": false,
+    "auto_next_class": true,
     "class_name_filter": ""
   },
   "pause_on_error": false,

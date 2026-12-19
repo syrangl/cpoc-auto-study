@@ -424,10 +424,12 @@ class Bot:
         return self._zone_complete
 
     def study_player(self):
-        self.log.info('--- 步骤9: 课程播放页学习 ---')
+        """播放页状态机：左下角进度仅对应当前小节；右侧章节列表需依次学完。
+        当前小节 >=99% -> 点“下节”切换；切不动或绕回已学小节 -> 本课程小节学完。"""
+        self.log.info('--- 步骤9: 课程播放页学习（依次学完各小节） ---')
         items = self.capture_items()
         progress = self._read_progress(items)
-        self.log.info('当前学习进度: %s', progress)
+        self.log.info('当前小节进度: %s', progress)
         playing = self._confirm_playing()
         if not playing:
             self.log.warn('未能确认视频正在播放，将保持窗口可见。')
@@ -436,7 +438,54 @@ class Bot:
         stall_limit = self.cfg.get('player', {}).get('stall_unminimize_after', 3)
         last_prog = progress
         stall = 0
+        visited = set()  # 进度已 >=99 的小节
+        advance = 0
+        ok = True
         while True:
+            # 先检查再等待：当前小节已 >=99% 时直接切下一节，不白等
+            items = self.capture_items()
+            prog = self._read_progress(items)
+            cur = self._blue_section(items)
+            self.log.info('检查进度: %s -> %s（当前小节: %s）', last_prog, prog, cur)
+            if prog is not None and prog >= 99:
+                if cur:
+                    visited.add(cur)
+                advance += 1
+                if advance > 300:
+                    self.log.warn('小节切换次数超过上限，结束本课程学习。')
+                    break
+                if not self._click_next_section(items):
+                    self.log.info('无“下节”按钮，全部小节已学完。')
+                    break
+                fp1 = self._list_fingerprint(items)
+                time.sleep(4)
+                items2 = self.capture_items()
+                cur2 = self._blue_section(items2)
+                fp2 = self._list_fingerprint(items2)
+                if cur2 is not None and cur2 == cur:
+                    self.log.info('点“下节”未切换小节，全部小节已学完。')
+                    break
+                if cur2 is not None and cur2 in visited:
+                    self.log.info('切回已学小节（%s），本课程小节已全部学完。', cur2)
+                    break
+                if fp1 is not None and fp2 is not None and fp1 == fp2:
+                    self.log.info('章节列表无变化，全部小节已学完。')
+                    break
+                self.log.info('已切换到小节: %s', cur2)
+                last_prog = self._read_progress(items2)
+                stall = 0
+                continue
+            if prog is not None and prog == last_prog:
+                stall += 1
+                if stall >= stall_limit and minimize:
+                    self.log.warn('进度多次未变化，取消最小化保持播放。')
+                    minimize = False
+            else:
+                stall = 0
+            last_prog = prog
+            if self._all_chapters_done(items):
+                self.log.info('章节目录显示全部完成。')
+                break
             if minimize:
                 self.log.info('最小化客户端，等待 %ds 后检查进度...', interval)
                 if not win.minimize_verified(self.hwnd, self.log):
@@ -447,27 +496,11 @@ class Bot:
                 if not self.ensure_front():
                     self.log.error('恢复窗口失败，暂停等待。')
                     self.handle_error('恢复窗口失败')
+                    ok = False
                     break
             else:
                 time.sleep(min(interval, 30))
-            items = self.capture_items()
-            prog = self._read_progress(items)
-            self.log.info('检查进度: %s -> %s', last_prog, prog)
-            if prog is not None and prog >= 99:
-                self.log.info('学习进度已达 99%% 以上，本小节完成。')
-                break
-            if prog is not None and prog == last_prog:
-                stall += 1
-                if stall >= stall_limit and minimize:
-                    self.log.warn('进度多次未变化，取消最小化保持播放。')
-                    minimize = False
-            else:
-                stall = 0
-            last_prog = prog
-            # 检查是否全部章节完成（右侧目录出现完成标记）
-            if self._all_chapters_done(items):
-                self.log.info('章节目录显示全部完成。')
-                break
+        self._zone_complete = ok
         # 步骤10：关闭播放页
         self.log.info('--- 步骤10: 关闭播放页，回专区刷新 ---')
         self.close_active_tab()
@@ -482,18 +515,15 @@ class Bot:
                 time.sleep(1.5)
             else:
                 self.log.warn('关闭播放页后未找到专区，尝试直接刷新。')
-        self.refresh()
-        time.sleep(2)
-        items = self.capture_items()
-        # 终止条件用专区页的课程级学习进度（≥99% 即课程完成）：
-        # 已完成的小节仍会显示“学习”按钮（回顾模式），按钮计数不可靠。
-        prog = self._read_progress(items)
-        if prog is not None and prog >= 99:
-            self.log.info('专区课程进度已达 %s%%，关闭专区回学习中心。', prog)
-            self._zone_complete = True
+        if self._zone_complete:
+            # 小节循环已学完全部小节：关闭专区回学习中心
             self.close_active_tab()
             time.sleep(1.5)
             return
+        # 异常路径：回专区后交给按钮计数逻辑兜底
+        self.refresh()
+        time.sleep(2)
+        items = self.capture_items()
         left = [it for it in items if it.text.strip() == '学习']
         if left:
             self.log.info('专区仍有小节（%d 个学习按钮），继续下一节。', len(left))
@@ -502,6 +532,46 @@ class Bot:
             self.log.info('专区无学习按钮，关闭专区回学习中心。')
             self.close_active_tab()
             time.sleep(1.5)
+
+    def _blue_section(self, items):
+        """右侧章节列表中当前播放小节字体为蓝色：按像素检测返回其文本。"""
+        try:
+            data, stride, w, h, ox, oy = self._cap()
+        except Exception:
+            return None
+        arr = vision.rgb_array((data, stride, w, h))
+        return vision.blue_item(arr, items, ox + int(w * 0.75), dx=ox, dy=oy)
+
+    def _list_fingerprint(self, items):
+        """右侧章节列表区域像素指纹：判断点“下节”后列表是否发生变化。"""
+        try:
+            data, stride, w, h, ox, oy = self._cap()
+        except Exception:
+            return None
+        arr = vision.rgb_array((data, stride, w, h))
+        if arr is None:
+            return None
+        import hashlib
+        x0 = int(w * 0.78)
+        y0 = int(h * 0.10)
+        y1 = int(h * 0.85)
+        patch = arr[y0:y1, x0:w, ::4]
+        return hashlib.md5(patch.tobytes()).hexdigest()
+
+    def _click_next_section(self, items):
+        """点击播放页右上“下节”（“上一节下节”合并项按 75% 宽处点击）。"""
+        both = [it for it in items if '上一节' in it.text and '下节' in it.text]
+        if both:
+            it = max(both, key=lambda t: t.cx)
+            px = int(it.x0 + (it.x1 - it.x0) * 0.75)
+            self.log.info('点击 "下节" @ (%d,%d)', px, int(it.cy))
+            win.mouse_click(px, int(it.cy))
+            return True
+        hits = vision.find_text(items, '下节')
+        if hits:
+            self.click_item(max(hits, key=lambda t: t.cx))
+            return True
+        return False
 
     def study_zone_next(self, items):
         self.click_item(sorted([it for it in items if it.text.strip() == '学习'],

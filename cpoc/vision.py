@@ -190,6 +190,43 @@ def group_rows(items, y_tol=None):
     return rows
 
 
+def rgb_array(img):
+    """(data, stride, w, h) -> RGB ndarray（capture_window 数据为 RGB 3 字节/像素）。"""
+    import numpy as np
+    data, stride, w, h = img
+    buf = np.frombuffer(data, dtype=np.uint8)
+    if buf.size < h * stride:
+        return None
+    return buf.reshape(h, stride)[:, :w * 3].reshape(h, w, 3)
+
+
+def blue_item(arr, items, x_lo, min_count=12, dx=0, dy=0):
+    """右侧区域中像素最“蓝主导”的 item 文本（播放页当前小节字体为蓝色）。
+    无达标者返回 None。dx/dy 为 items 屏幕坐标到 arr 坐标的偏移。"""
+    if arr is None:
+        return None
+    import numpy as np
+    h, w = arr.shape[:2]
+    best, best_cnt = None, 0
+    for it in items:
+        if it.cx < x_lo or len(it.text.strip()) < 3:
+            continue
+        x0 = max(0, int(it.x0) - dx)
+        x1 = min(w, int(it.x1) - dx)
+        y0 = max(0, int(it.y0) - dy)
+        y1 = min(h, int(it.y1) - dy)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        patch = arr[y0:y1, x0:x1]
+        b = patch[:, :, 2].astype(int)
+        r = patch[:, :, 0].astype(int)
+        g = patch[:, :, 1].astype(int)
+        cnt = int(np.sum((b - r > 60) & (b - g > 60) & (b > 120)))
+        if cnt > best_cnt:
+            best_cnt, best = cnt, it.text
+    return best if best_cnt >= min_count else None
+
+
 def numbers_in(row_items, x0=None, x1=None):
     vals = []
     for it in row_items:
