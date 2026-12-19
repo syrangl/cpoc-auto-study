@@ -35,9 +35,10 @@ class Item:
         return 'Item(%r, %.0f,%.0f)' % (self.text, self.cx, self.cy)
 
 
-def ocr(img, region=None, backend=None):
+def ocr(img, region=None, backend=None, scale=1):
     """img: RGB bytes+shape 由调用方组装为 np.ndarray；或直接传文件路径。
-    region: (x0,y0,x1,y1) 仅识别该区域（返回坐标为区域绝对坐标）。"""
+    region: (x0,y0,x1,y1) 仅识别该区域（返回坐标为区域绝对坐标）。
+    scale: >1 时先放大再识别（小字/低对比文本兜底），返回坐标已除回。"""
     backend = backend or 'auto'
     if backend == 'win':
         return _ocr_win(img, region)
@@ -65,11 +66,13 @@ def ocr(img, region=None, backend=None):
         arr = arr[y0:y1, x0:x1]
     else:
         x0 = y0 = 0
+    if scale and scale > 1:
+        arr = np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
     result, _elapse = get_engine()(arr[:, :, ::-1])  # RGB->BGR
     items = ItemList()
     if result:
         for box, text, score in result:
-            box = [[p[0] + x0, p[1] + y0] for p in box]
+            box = [[p[0] / scale + x0, p[1] / scale + y0] for p in box]
             items.append(Item(text, box, float(score)))
     return items
 
@@ -218,7 +221,9 @@ class Table:
             right = (headers[name].cx + headers[names[i + 1]].cx) / 2 if i + 1 < len(names) else 10 ** 6
             self.cols[name] = (left, right)
         header_y = max(h.cy for h in headers.values()) if headers else 0
-        body = [it for it in items if it.cy > header_y + 10]
+        # 表头可能占两行（如“学习是否/完成”“课程时长/(分钟)”），
+        # 数据行起点需跳过整个表头带。
+        body = [it for it in items if it.cy > header_y + 50]
         self.rows = [(row[0].cy, row) for row in group_rows(body)]
         self.rows.sort(key=lambda r: r[0])
 

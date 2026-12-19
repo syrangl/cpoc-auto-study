@@ -324,7 +324,7 @@ class Bot:
             if not self._click_incomplete_row(items):
                 self.handle_error('无法点击未完成课程的学习按钮')
                 return
-            self.wait_signature(['tab:%s' % TAB_ZONE, '学习进度'], timeout=20)
+            self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
             self.study_zone()
             if not self.cfg.get('study', {}).get('auto_next_class', False):
                 break
@@ -399,7 +399,8 @@ class Bot:
         else:
             self.handle_error('专区内找不到“学习”按钮')
             return
-        items = self.wait_signature(['tab:%s' % TAB_PLAYER, '学习进度'], timeout=25)
+        # 播放页判定只用标签签名：专区页也含“学习进度”文字，会误报
+        items = self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
         if items is None:
             self.handle_error('未进入课程播放页')
             return
@@ -479,7 +480,7 @@ class Bot:
     def study_zone_next(self, items):
         self.click_item(sorted([it for it in items if it.text.strip() == '学习'],
                                key=lambda t: (t.cy, t.cx))[0])
-        self.wait_signature(['tab:%s' % TAB_PLAYER, '学习进度'], timeout=25)
+        self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
         self.study_player()
 
     def _tabs_items(self, items):
@@ -500,26 +501,41 @@ class Bot:
                 m = re.search(r'(\d+(?:\.\d+)?)\s*%?', it.text)
                 if m:
                     return float(m.group(1))
+        # 兜底：播放页底部栏是深色底小白色字，整页 OCR 常漏值；裁剪+放大重试
+        for it in self._ocr_bottom():
+            m = re.search(r'(\d+(?:\.\d+)?)\s*%', it.text)
+            if m:
+                return float(m.group(1))
         return None
 
-    def _read_playtime(self, items):
-        """读取播放时间轴（当前时间），用于判断视频是否在走。"""
-        for it in items:
-            m = re.search(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', it.text)
+    def _ocr_bottom(self, frac=0.08, scale=2):
+        """底部栏（深色底小白色字，整页 OCR 易漏）裁剪 + 放大 OCR。
+        返回屏幕绝对坐标的 items。"""
+        try:
+            data, stride, w, h, ox, oy = self._cap()
+        except Exception:
+            return []
+        y0 = int(h * (1 - frac))
+        items = vision.ocr((data, stride, w, h), region=(0, y0, w, h), scale=scale)
+        return self._shift(items, ox, oy)
+
+    def _read_study_seconds(self):
+        """读取底部“学习时长: X分Y秒”（秒）。"""
+        for it in self._ocr_bottom():
+            m = re.search(r'(\d+)\s*分(?:钟)?\s*(\d+)\s*秒', it.text)
             if m:
-                # 形如 12:34 或 1:02:33
-                if m.group(3):
-                    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
                 return int(m.group(1)) * 60 + int(m.group(2))
+            m = re.search(r'(\d+)\s*秒', it.text)
+            if m:
+                return int(m.group(1))
         return None
 
     def _confirm_playing(self):
-        t1 = self._read_playtime(self.capture_items())
+        t1 = self._read_study_seconds()
         time.sleep(6)
-        t2 = self._read_playtime(self.capture_items())
+        t2 = self._read_study_seconds()
         if t1 is not None and t2 is not None:
             return t2 > t1
-        p1 = self._read_progress(self._last_items or [])
         return True  # 无法判定时乐观处理
 
     def _all_chapters_done(self, items):

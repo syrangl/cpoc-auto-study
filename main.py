@@ -91,6 +91,30 @@ def cmd_ocr(cfg, log):
     return 0
 
 
+def cmd_probe(cfg, log, x=None, y=None):
+    """探测当前页面：可选先点击 (x,y)，再截屏 OCR 写 probe_ocr.txt。"""
+    hwnd = get_hwnd(cfg, log)
+    if not hwnd:
+        return 1
+    win.ensure_visible_maximized(hwnd, maximize=True)
+    time.sleep(1.0)
+    if x is not None and y is not None:
+        log.info('点击 (%d,%d)', x, y)
+        win.mouse_click(x, y)
+        time.sleep(4)
+    data, stride, w, h, ox, oy = win.capture_window(hwnd)
+    items = vision.ocr((data, stride, w, h))
+    items = [it for it in items if '学习客户端' not in it.text]
+    Bot._shift(items, ox, oy)
+    out = os.path.join(BASE, 'probe_ocr.txt')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write('window=%dx%d origin=(%d,%d) items=%d\n' % (w, h, ox, oy, len(items)))
+        for it in sorted(items, key=lambda t: (round(t.cy / 12), t.cx)):
+            f.write('(%5d,%5d) %s\n' % (it.cx, it.cy, it.text))
+    log.info('probe 已保存 %s，共 %d 条', out, len(items))
+    return 0
+
+
 def cmd_run(cfg, log):
     log = Log(os.path.join(BASE, 'logs', 'run_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
     bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
@@ -139,6 +163,9 @@ def main():
         return cmd_shot(cfg, log, sys.argv[2] if len(sys.argv) > 2 else 'shot')
     if cmd == 'ocr':
         return cmd_ocr(cfg, log)
+    if cmd == 'probe':
+        xs = [int(a) for a in sys.argv[2:4]]
+        return cmd_probe(cfg, log, *(xs + [None] * (2 - len(xs))))
     log.error('未知命令: %s', cmd)
     return 2
 
