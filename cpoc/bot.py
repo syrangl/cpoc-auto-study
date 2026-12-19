@@ -115,6 +115,13 @@ class Bot:
                 time.sleep(0.4)
         ok = win.ensure_visible_maximized(self.hwnd, maximize=True)
         if not ok:
+            # 置前被前台锁拦截（客户端被其他窗口盖住）：点任务栏按钮唤起
+            self.log.warn('客户端未能置前，尝试任务栏点击唤起。')
+            if taskbar_restore(self.hwnd, self.log, self.cfg):
+                time.sleep(0.8)
+                ok = (win.foreground_hwnd() == self.hwnd or
+                      win.ensure_visible_maximized(self.hwnd))
+        if not ok:
             self.log.warn('客户端未能置前，点击操作可能失败。')
         time.sleep(0.4)
         return ok
@@ -274,14 +281,17 @@ class Bot:
             self.handle_error('首页未就绪')
             return
         hits = vision.find_text(items, TAB_HOME, exact=True)
-        # 排除顶部标签栏的候选（cy 靠上），优先页面图标
-        body = [h for h in hits if h.cy > win.get_window_rect(self.hwnd).height * 0.2]
+        # 排除顶部标签栏的候选（cy≈92），优先页面图标（图标文字 cy≈316）：
+        # 阈值 0.12 倍窗高（≈262）介于两者之间
+        body = [h for h in hits if h.cy > win.get_window_rect(self.hwnd).height * 0.12]
         for cand in body or hits:
             # 先点文字本身；不跳转则点文字上方的图标区域（常见网格布局：图在上、字在下）
             for dy in (0, -70):
                 self.click_item(cand, dy=dy)
                 time.sleep(2)
-                items2 = self.wait_signature(['tab:%s' % TAB_BRANCH, '个人中心'], timeout=15)
+                # 分院页判定只用页面内容签名（导航含“个人中心/分院首页”）；
+                # 标签栏签名会误报：首页标签栏也有“邮储银行分院”标签
+                items2 = self.wait_signature(['个人中心', '分院首页'], timeout=15)
                 if items2 is not None:
                     self.log.info('已进入邮储银行分院页')
                     return
