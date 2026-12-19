@@ -157,11 +157,19 @@ class Bot:
     def _match_sigs(self, items, sigs):
         text = ' '.join(it.text for it in items)
         tabs = self._tabs(items)
+        # 实测：客户端标签栏可能只含一个“中邮网院”容器标签，分院/专业培训/
+        # 学习中心等均为其内部页面，此时窗口标题反映当前页面。
+        # 因此 tab: 签名同时匹配标签栏与窗口标题，普通签名同时匹配页面内容与标题。
+        try:
+            title = win.window_title(self.hwnd)
+        except Exception:
+            title = ''
         for s in sigs:
             if s.startswith('tab:'):
-                if s[4:] in tabs:
+                name = s[4:]
+                if name in tabs or name in title:
                     return True
-            elif s in text:
+            elif s in text or s in title:
                 return True
         return False
 
@@ -210,10 +218,19 @@ class Bot:
 
     def run(self):
         self.boot()
-        self.step_to_branch()
-        self.step_to_train_page()
+        self._goto_stage()
         self.study_classes()
         self.log.info('===== 全部流程结束 =====')
+
+    def _goto_stage(self):
+        """根据窗口标题判断当前所处页面，跳过已完成的导航步骤。"""
+        title = win.window_title(self.hwnd)
+        self.log.info('当前窗口标题: %s', title)
+        if any(k in title for k in (TAB_PLAYER, TAB_ZONE, TAB_CENTER, TAB_TRAIN)):
+            self.log.info('客户端已处于学习流程深层页面，直接进入学习主循环。')
+            return
+        self.step_to_branch()
+        self.step_to_train_page()
 
     def step_to_branch(self):
         self.log.info('--- 步骤1-2: 首页点击“中邮网院” ---')
@@ -401,11 +418,16 @@ class Bot:
         self.log.info('--- 步骤10: 关闭播放页，回专区刷新 ---')
         self.close_active_tab()
         time.sleep(1.5)
-        if self.active_tab() != TAB_ZONE:
-            # 可能关错了，切回专区
-            items = self.capture_items()
-            if vision.find_text(self._tabs_items(items), TAB_ZONE):
-                pass
+        # 确认已回到专区；若未回到（可能关错标签），尝试点击标签栏中的专区标签
+        items = self.capture_items()
+        if not (vision.find_text(items, TAB_ZONE) or TAB_ZONE in win.window_title(self.hwnd)):
+            hits = vision.find_text(self._tabs_items(items), TAB_ZONE)
+            if hits:
+                self.log.info('未回到专区，点击标签栏中的 %r。', TAB_ZONE)
+                self.click_item(hits[0])
+                time.sleep(1.5)
+            else:
+                self.log.warn('关闭播放页后未找到专区，尝试直接刷新。')
         self.refresh()
         time.sleep(2)
         items = self.capture_items()
