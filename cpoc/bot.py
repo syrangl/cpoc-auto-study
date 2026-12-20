@@ -244,7 +244,7 @@ class Bot:
                 Image.open(p).convert('L'), dtype=np.float64)
         return Bot._TAB_X_TPL
 
-    def _find_tab_x(self, arr, label, thr=250):
+    def _find_tab_x(self, arr, label, thr=600):
         """在标签右侧区域模板匹配叉号 glyphs，返回屏幕坐标或 None。
         arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）。"""
         t = self._tab_x_template()
@@ -290,7 +290,7 @@ class Bot:
     def close_tab(self, tab_text, attempts=3):
         """关闭指定标签页：模板匹配标签右侧的叉号并点击（该客户端唯一有效的关标签方式）。
         避免多次进出专区后遗留无用标签。标签不存在时直接返回 True。"""
-        for _ in range(attempts):
+        for _ in range(attempts + 1):
             self.ensure_front()
             items = self.capture_items()
             hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
@@ -307,11 +307,9 @@ class Bot:
             if pos is None:
                 self.log.warn('未识别到标签 %r 的叉号。', tab_text)
                 return False
-            # 匹配中心略偏右，左移 8px 对准叉号命中区
-            cx, cy = pos[0] - 8, pos[1]
             self.log.info('点击标签 %r 的叉号 @ (%d,%d) score=%.0f。',
-                          tab_text, cx, cy, getattr(self, '_x_score', -1))
-            win.mouse_click(cx, cy)
+                          tab_text, pos[0], pos[1], getattr(self, '_x_score', -1))
+            win.mouse_click(pos[0], pos[1])
             time.sleep(1.2)
         if self._tab_present(tab_text):
             self.log.warn('点击叉号后标签 %r 仍未关闭。', tab_text)
