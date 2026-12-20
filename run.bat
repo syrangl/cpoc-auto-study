@@ -36,13 +36,22 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set PYTHONIOENCODING=utf-8
+if /i not "%~1"=="run" goto :oneshot
+set _retry=0
+:runloop
+".venv\Scripts\python.exe" main.py %*
+echo [BAT] run exited code=%errorlevel%
+set /a _retry+=1
+if %_retry% geq 30 (
+    echo [BAT] restart limit reached.
+    exit /b 0
+)
+echo [BAT] restart in 10s (attempt %_retry%)...
+timeout /t 10 /nobreak >nul
+goto runloop
+:oneshot
 ".venv\Scripts\python.exe" main.py %*
 echo.
 echo ===== done =====
 pause
 exit /b 0
-
-:err
-echo [ERROR] Dependency install failed. Check network and retry.
-pause
-exit /b 1

@@ -1,6 +1,8 @@
 {
   "window": {
-    "title_contains": ["学习客户端"],
+    "title_contains": [
+      "学习客户端"
+    ],
     "class_prefix": "Qt"
   },
   "timing": {
@@ -17,7 +19,7 @@
   "study": {
     "auto_next_class": true,
     "class_name_filter": "",
-    "target_class": ""
+    "target_class": "网点运营人员学习专区"
   },
   "pause_on_error": false,
   "ocr": {
