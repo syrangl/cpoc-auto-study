@@ -230,6 +230,49 @@ class Bot:
         if not self.switch_tab(TAB_CENTER):
             self.switch_tab(TAB_TRAIN)
 
+    def close_tab(self, tab_text, attempts=4):
+        """关闭指定标签页：中键点击标签（浏览器惯例）→ 右键菜单关闭 → 切到它 Ctrl+W。
+        避免多次进出专区后遗留无用标签。标签不存在时直接返回 True。"""
+        for _ in range(attempts):
+            self.ensure_front()
+            items = self.capture_items()
+            hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
+            if not hits:
+                self.log.info('标签 %r 已关闭/不存在。', tab_text)
+                return True
+            tab = min(hits, key=lambda t: t.cx)
+            win.mouse_click(tab.cx, tab.cy, middle=True)
+            time.sleep(1.2)
+            if not self._tab_present(tab_text):
+                self.log.info('中键关闭标签 %r。', tab_text)
+                continue
+            win.mouse_click(tab.cx, tab.cy, right=True)
+            time.sleep(0.8)
+            items = self.capture_items()
+            close_hits = [it for it in items
+                          if it.text.strip() in ('关闭标签页', '关闭标签',
+                                                 '关闭此标签页', '关闭')]
+            if close_hits:
+                self.click_item(min(close_hits, key=lambda t: (t.cy, t.cx)))
+                time.sleep(1.0)
+                if not self._tab_present(tab_text):
+                    continue
+            win.key_press(0x1B)  # 收掉可能残留的右键菜单
+            time.sleep(0.3)
+            self.click_item(tab)
+            time.sleep(1.0)
+            win.key_combo(0x11, 0x57)
+            time.sleep(1.0)
+        if self._tab_present(tab_text):
+            self.log.warn('标签 %r 多次尝试仍未关闭。', tab_text)
+            return False
+        self.log.info('标签 %r 已关闭。', tab_text)
+        return True
+
+    def _tab_present(self, tab_text):
+        items = self.capture_items()
+        return bool(vision.find_text(self._tabs_items(items), tab_text, exact=False))
+
     def switch_tab(self, tab_text):
         """点击标签栏指定标签切换页面。
         客户端（Qt 内嵌浏览器）不一定绑定 Ctrl+W 关标签，点标签更可靠。"""
@@ -424,6 +467,8 @@ class Bot:
             if allp and all(p >= 99 for p in allp):
                 self.log.info('课程《%s》所有小节均 100%%，已完成，跳过。', name)
                 self._done_courses.add(name)
+                self.close_tab(TAB_PLAYER)
+                self.close_tab(TAB_ZONE)
                 self.back_to_course_list()
                 time.sleep(1.5)
                 self.refresh()  # 学习中心刷新完成状态，避免重复点已完成课程
@@ -822,6 +867,8 @@ class Bot:
             # 所有小节均 100%：课程完成，关专区回学习中心并刷新，再找下一未完成课程
             self._zone_complete = True
             self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
+            self.close_tab(TAB_PLAYER)
+            self.close_tab(TAB_ZONE)
             self.back_to_course_list()
             time.sleep(1.5)
             self.refresh()
@@ -834,6 +881,8 @@ class Bot:
             self.study_zone_next(self.capture_items())
         else:
             self.log.info('专区无学习按钮且无进度值，关闭专区回学习中心并刷新。')
+            self.close_tab(TAB_PLAYER)
+            self.close_tab(TAB_ZONE)
             self.back_to_course_list()
             time.sleep(1.5)
             self.refresh()

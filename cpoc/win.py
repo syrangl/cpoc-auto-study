@@ -25,6 +25,7 @@ SC_RESTORE, SC_MAXIMIZE = 0xF120, 0xF030
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
+MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP = 0x0020, 0x0040
 MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x8000, 0x4000
 MOUSEEVENTF_WHEEL = 0x0800
 WHEEL_DELTA = 120
@@ -421,11 +422,15 @@ def mouse_move(x, y):
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
-def mouse_click(x, y, right=False):
+def mouse_click(x, y, right=False, middle=False):
     mouse_move(x, y)
     time.sleep(0.05)
-    down = MOUSEEVENTF_RIGHTDOWN if right else MOUSEEVENTF_LEFTDOWN
-    up = MOUSEEVENTF_RIGHTUP if right else MOUSEEVENTF_LEFTUP
+    if middle:
+        down, up = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
+    elif right:
+        down, up = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
+    else:
+        down, up = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
     nx, ny = vs().norm(x, y)
     inp = INPUT(type=INPUT_MOUSE)
     inp.u.mi.dx, inp.u.mi.dy = nx, ny
