@@ -692,12 +692,16 @@ class Bot:
             items = self._last_items or []
         # 点击第一处“学习”打开播放页
         for _ in range(3):
-            if self.click_text(items, '学习', exact=True):
+            btn = self._first_unfinished_btn(items)
+            if btn is not None:
+                self.click_item(btn)
                 break
             time.sleep(1.5)
             items = self.capture_items()
         else:
-            self.handle_error('专区内找不到“学习”按钮')
+            # 整页都已完成：视为课程完成（调用方已扫过一遍仍可能并发变化）
+            self.log.info('专区内无未完成小节，视为课程完成。')
+            self._zone_complete = True
             return
         # 播放页判定只用标签签名：专区页也含“学习进度”文字，会误报
         items = self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
@@ -958,7 +962,7 @@ class Bot:
             return True
         return False
 
-    def study_zone_next(self, items):
+    def study_zone_next(self, items=None):
         self._zone_depth += 1
         if self._zone_depth > 4:
             self.log.warn('专区重入次数超限（进度可能未同步），关闭专区防死循环。')
@@ -966,10 +970,41 @@ class Bot:
             self.back_to_course_list()
             time.sleep(1.5)
             return
-        self.click_item(sorted([it for it in items if it.text.strip() == '学习'],
-                               key=lambda t: (t.cy, t.cx))[0])
-        self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
-        self.study_player()
+        # 当前视口逐屏向下找第一个未完成小节的学习按钮再点（100% 行的按钮跳过）
+        r = win.get_window_rect(self.hwnd)
+        cx = r.left + r.width // 2
+        cy = r.top + int(r.height * 0.6)
+        for _ in range(8):
+            items = self.capture_items()
+            btn = self._first_unfinished_btn(items)
+            if btn is not None:
+                self.click_item(btn)
+                self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
+                self.study_player()
+                return
+            win.mouse_scroll(cx, cy, -3)
+            time.sleep(1.0)
+        self.log.warn('找不到未完成小节的学习按钮，关闭专区防死循环。')
+        self._zone_complete = False
+        self.back_to_course_list()
+        time.sleep(1.5)
+
+    def _first_unfinished_btn(self, items):
+        """当前视口内第一个未完成小节（行进度<99 或无进度）的学习按钮。"""
+        cands = []
+        for it in items:
+            if it.text.strip() != '学习':
+                continue
+            row_pcts = []
+            for other in items:
+                if abs(other.cy - it.cy) <= 60:
+                    row_pcts += [float(m) for m in
+                                 re.findall(r'(\d+(?:\.\d+)?)\s*%', other.text)]
+            if not row_pcts or min(row_pcts) < 99:
+                cands.append(it)
+        if not cands:
+            return None
+        return min(cands, key=lambda t: (t.cy, t.cx))
 
     def _tabs_items(self, items):
         r = win.get_window_rect(self.hwnd)
