@@ -259,9 +259,10 @@ class Bot:
                 if s < bs:
                     bs = s
                     best = (x, y)
-        if best is None or bs > 500:
+        if best is None or bs > 250:
             return None
         x, y = best
+        self._x_score = bs
         return (ox + x + tw // 2, oy + y + th // 2)
 
     def _cap_origin(self):
@@ -279,14 +280,20 @@ class Bot:
                 self.log.info('标签 %r 已关闭/不存在。', tab_text)
                 return True
             tab = min(hits, key=lambda t: t.cx)
+            # 悬停标签让叉号显现（多标签时叉号可能悬停才渲染）
+            win.mouse_move(tab.cx, tab.cy)
+            time.sleep(0.6)
             data, stride, w, h, ox, oy = self._cap()
             arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
             pos = self._find_tab_x(arr, tab)
             if pos is None:
                 self.log.warn('未识别到标签 %r 的叉号。', tab_text)
                 return False
-            self.log.info('点击标签 %r 的叉号 @ (%d,%d)。', tab_text, pos[0], pos[1])
-            win.mouse_click(pos[0], pos[1])
+            # 匹配中心略偏右，左移 8px 对准叉号命中区
+            cx, cy = pos[0] - 8, pos[1]
+            self.log.info('点击标签 %r 的叉号 @ (%d,%d) score=%.0f。',
+                          tab_text, cx, cy, getattr(self, '_x_score', -1))
+            win.mouse_click(cx, cy)
             time.sleep(1.2)
         if self._tab_present(tab_text):
             self.log.warn('点击叉号后标签 %r 仍未关闭。', tab_text)
