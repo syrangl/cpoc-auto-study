@@ -26,6 +26,8 @@ INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
 MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x8000, 0x4000
+MOUSEEVENTF_WHEEL = 0x0800
+WHEEL_DELTA = 120
 KEYEVENTF_KEYUP = 0x0002
 SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT = 0x2000, 0x2001
 
@@ -431,6 +433,18 @@ def mouse_click(x, y, right=False):
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
     time.sleep(0.05)
     inp.u.mi.dwFlags = up | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def mouse_scroll(x, y, notches):
+    """在 (x,y) 处滚轮滚动：notches>0 向上、<0 向下（单位：格）。"""
+    mouse_move(x, y)
+    time.sleep(0.05)
+    nx, ny = vs().norm(x, y)
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.u.mi.dx, inp.u.mi.dy = nx, ny
+    inp.u.mi.dwFlags = MOUSEEVENTF_WHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    inp.u.mi.mouseData = int(notches * WHEEL_DELTA)
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 

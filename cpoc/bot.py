@@ -224,6 +224,25 @@ class Bot:
         win.key_combo(0x11, 0x57)  # Ctrl+W
         time.sleep(1.0)
 
+    def back_to_course_list(self):
+        """回课程列表（学习中心）：优先“学习中心”标签，退而“专业培训”标签；
+        都未命中时由 _ensure_target_class 自愈重选。"""
+        if not self.switch_tab(TAB_CENTER):
+            self.switch_tab(TAB_TRAIN)
+
+    def switch_tab(self, tab_text):
+        """点击标签栏指定标签切换页面。
+        客户端（Qt 内嵌浏览器）不一定绑定 Ctrl+W 关标签，点标签更可靠。"""
+        self.ensure_front()
+        items = self.capture_items()
+        hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
+        if hits:
+            self.click_item(hits[0])
+            time.sleep(1.5)
+            return True
+        self.log.warn('标签栏未找到 %r，切换失败。', tab_text)
+        return False
+
     def refresh(self):
         self.ensure_front()
         win.key_press(0x73)  # F5
@@ -389,8 +408,9 @@ class Bot:
             if prog is not None and prog >= 99:
                 self.log.info('课程《%s》已完成，跳过。', name)
                 self._done_courses.add(name)
-                self.close_active_tab()
+                self.back_to_course_list()
                 time.sleep(1.5)
+                self.refresh()  # 学习中心刷新完成状态，避免重复点已完成课程
                 if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
                     self.log.warn('跳过课程后未回到学习中心签名，继续以当前截图处理。')
                 continue
@@ -767,7 +787,7 @@ class Bot:
         self._zone_complete = ok
         # 步骤10：关闭播放页，回专区
         self.log.info('--- 步骤10: 关闭播放页，回专区并刷新读取最新进度 ---')
-        self.close_active_tab()
+        self.switch_tab(TAB_ZONE)
         time.sleep(1.5)
         # 确认已回到专区；若未回到（可能关错标签），尝试点击标签栏中的专区标签
         items = self.capture_items()
@@ -781,26 +801,59 @@ class Bot:
                 self.log.warn('关闭播放页后未找到专区，尝试直接刷新。')
         # 回到专区后必须刷新页面：专区标签仍是旧页面，不会自动展示最新学习进度
         items = self._refresh_zone()
-        prog = self._read_progress(items) if items else None
-        self.log.info('刷新后专区最新进度: %s', prog)
-        if prog is not None and prog >= 99:
-            # 以刷新后的专区进度为准：课程完成，关闭专区回学习中心
+        # 用户要求：逐屏滚动到最底部，确认所有小节进度；全部 100% 才算课程完成
+        allp, left = self._zone_scan()
+        self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
+                      len(allp), min(allp) if allp else None, len(left))
+        if allp and all(p >= 99 for p in allp) and not left:
+            # 所有小节均 100%：课程完成，关专区回学习中心并刷新，再找下一未完成课程
             self._zone_complete = True
-            self.log.info('专区进度 %s%%，课程完成，关闭专区回学习中心。', prog)
-            self.close_active_tab()
+            self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
+            self.back_to_course_list()
             time.sleep(1.5)
+            self.refresh()
             if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
                 self.log.warn('关闭专区后未回到学习中心签名，继续以当前截图处理。')
             return
         # 进度未到：还有学习按钮则继续下一节，否则关闭专区
-        left = [it for it in items if it.text.strip() == '学习'] if items else []
         if left:
-            self.log.info('专区仍有小节（%d 个学习按钮），继续下一节。', len(left))
-            self.study_zone_next(items)
+            self.log.info('专区仍有未完成小节（%d 个学习按钮），继续下一节。', len(left))
+            self.study_zone_next(self.capture_items())
         else:
-            self.log.info('专区无学习按钮，关闭专区回学习中心。')
-            self.close_active_tab()
+            self.log.info('专区无学习按钮且无进度值，关闭专区回学习中心并刷新。')
+            self.back_to_course_list()
             time.sleep(1.5)
+            self.refresh()
+
+    def _zone_scan(self, max_screens=14):
+        """专区页逐屏滚动到最底部，收集整页的小节进度百分比与“学习”按钮。
+        返回 (进度值列表, 学习按钮列表)；扫完滚回顶部便于后续点击。"""
+        pcts = []
+        left = []
+        items = self.capture_items()
+        r = win.get_window_rect(self.hwnd)
+        cx = r.left + r.width // 2
+        cy = r.top + int(r.height * 0.6)
+
+        def sig(its):
+            return tuple(sorted(it.text.strip() for it in its if it.text.strip()))
+
+        for _ in range(max_screens):
+            for it in items:
+                for m in re.findall(r'(\d+(?:\.\d+)?)\s*%', it.text):
+                    pcts.append(float(m))
+                if it.text.strip() == '学习':
+                    left.append(it)
+            win.mouse_scroll(cx, cy, -3)
+            time.sleep(1.0)
+            items2 = self.capture_items()
+            if sig(items2) == sig(items):
+                break  # 画面不再变化 => 已到底部
+            items = items2
+        # 滚回顶部，保证后续点击的按钮在视口内
+        win.mouse_scroll(cx, cy, 60)
+        time.sleep(1.0)
+        return pcts, left
 
     def _refresh_zone(self, timeout=20):
         """F5 刷新专区页并等待重载完成。
@@ -896,7 +949,7 @@ class Bot:
         if self._zone_depth > 4:
             self.log.warn('专区重入次数超限（进度可能未同步），关闭专区防死循环。')
             self._zone_complete = False
-            self.close_active_tab()
+            self.back_to_course_list()
             time.sleep(1.5)
             return
         self.click_item(sorted([it for it in items if it.text.strip() == '学习'],
