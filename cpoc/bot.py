@@ -319,6 +319,18 @@ class Bot:
                     self.log.info('已进入邮储银行分院页')
                     return
             self.log.warn('点击 %r 未跳转，尝试下一个候选', cand.text)
+        # 兜底1：首页正文“培训分院”入口（首页签名含该文字，说明正文存在此链接）
+        items = self.capture_items()
+        r = win.get_window_rect(self.hwnd)
+        hits = [h for h in vision.find_text(items, '培训分院')
+                if h.cy > r.height * 0.12]
+        for cand in hits:
+            self.click_item(cand)
+            time.sleep(2)
+            if self.wait_signature(['个人中心', '分院首页'], timeout=15) is not None:
+                self.log.info('已通过首页“培训分院”入口进入分院页。')
+                return
+            self.log.warn('点击首页 %r 未跳转，尝试下一个候选', cand.text)
         # 兜底：标签栏“邮储银行分院”标签（该标签已打开时直接切过去）
         items = self.capture_items()
         hits = vision.find_text(self._tabs_items(items), TAB_BRANCH, exact=True)
@@ -690,15 +702,8 @@ class Bot:
             items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
         if items is None:
             items = self._last_items or []
-        # 点击第一处“学习”打开播放页
-        for _ in range(3):
-            btn = self._first_unfinished_btn(items)
-            if btn is not None:
-                self.click_item(btn)
-                break
-            time.sleep(1.5)
-            items = self.capture_items()
-        else:
+        # 进入第一个未完成小节（视口内逐屏向下查找后点击）
+        if not self._click_first_unfinished():
             # 整页都已完成：视为课程完成（调用方已扫过一遍仍可能并发变化）
             self.log.info('专区内无未完成小节，视为课程完成。')
             self._zone_complete = True
@@ -970,7 +975,17 @@ class Bot:
             self.back_to_course_list()
             time.sleep(1.5)
             return
-        # 当前视口逐屏向下找第一个未完成小节的学习按钮再点（100% 行的按钮跳过）
+        if not self._click_first_unfinished():
+            self.log.warn('找不到未完成小节的学习按钮，关闭专区防死循环。')
+            self._zone_complete = False
+            self.back_to_course_list()
+            time.sleep(1.5)
+            return
+        self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
+        self.study_player()
+
+    def _click_first_unfinished(self):
+        """专区页逐屏向下滚动，点击第一个未完成小节的学习按钮；找不到返回 False。"""
         r = win.get_window_rect(self.hwnd)
         cx = r.left + r.width // 2
         cy = r.top + int(r.height * 0.6)
@@ -979,15 +994,10 @@ class Bot:
             btn = self._first_unfinished_btn(items)
             if btn is not None:
                 self.click_item(btn)
-                self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
-                self.study_player()
-                return
+                return True
             win.mouse_scroll(cx, cy, -3)
             time.sleep(1.0)
-        self.log.warn('找不到未完成小节的学习按钮，关闭专区防死循环。')
-        self._zone_complete = False
-        self.back_to_course_list()
-        time.sleep(1.5)
+        return False
 
     def _first_unfinished_btn(self, items):
         """当前视口内第一个未完成小节（行进度<99 或无进度）的学习按钮。"""
