@@ -403,10 +403,12 @@ class Bot:
                     break
                 time.sleep(1.5)
                 items = self.capture_items()
-            prog = self._read_progress(items)
-            self.log.info('专区课程进度: %s', prog)
-            if prog is not None and prog >= 99:
-                self.log.info('课程《%s》已完成，跳过。', name)
+            # 完成判定必须整页滚动扫描：所有小节进度均 100% 且无剩余学习按钮才算完成
+            allp, left = self._zone_scan()
+            self.log.info('专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
+                          len(allp), min(allp) if allp else None, len(left))
+            if allp and all(p >= 99 for p in allp) and not left:
+                self.log.info('课程《%s》所有小节均 100%%，已完成，跳过。', name)
                 self._done_courses.add(name)
                 self.back_to_course_list()
                 time.sleep(1.5)
@@ -414,7 +416,7 @@ class Bot:
                 if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
                     self.log.warn('跳过课程后未回到学习中心签名，继续以当前截图处理。')
                 continue
-            completed = self.study_zone(items)
+            completed = self.study_zone(self.capture_items())
             if completed and name:
                 self._done_courses.add(name)
                 self.log.info('课程《%s》学习完成，加入跳过集合。', name)

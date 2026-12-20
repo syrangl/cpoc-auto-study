@@ -127,6 +127,23 @@ def cmd_run(cfg, log):
         return 1
 
 
+def cmd_zone(cfg, log):
+    """调试：对当前专区页整页滚动扫描，打印全部进度值、学习按钮与完成判定。"""
+    log = Log(os.path.join(BASE, 'logs', 'zone_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
+    bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
+    bot.boot()
+    items = bot.capture_items()
+    log.info('当前页 OCR 条目: %d 条', len(items))
+    allp, left = bot._zone_scan()
+    log.info('整页进度值: %s', allp)
+    log.info('最低进度: %s；剩余学习按钮: %d 个', min(allp) if allp else None, len(left))
+    for it in left[:20]:
+        log.info('  学习按钮 @ (%d,%d)', it.cx, it.cy)
+    log.info('判定全部小节完成 = %s',
+             bool(allp) and all(p >= 99 for p in allp) and not left)
+    return 0
+
+
 def cmd_selftest_ops(cfg, log):
     """能力探测：最小化/恢复链路（含兜底），结束后恢复原状态。"""
     from cpoc.bot import taskbar_restore
@@ -169,6 +186,8 @@ def main():
     if cmd == 'probe':
         xs = [int(a) for a in sys.argv[2:4]]
         return cmd_probe(cfg, log, *(xs + [None] * (2 - len(xs))))
+    if cmd == 'zone':
+        return cmd_zone(cfg, log)
     log.error('未知命令: %s', cmd)
     return 2
 
