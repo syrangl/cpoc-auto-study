@@ -117,6 +117,13 @@ def cmd_probe(cfg, log, x=None, y=None):
 
 def cmd_run(cfg, log):
     log = Log(os.path.join(BASE, 'logs', 'run_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
+    # C 级崩溃（segfault 等）也写入日志，便于排查静默死亡
+    try:
+        import faulthandler
+        if getattr(log, 'f', None):
+            faulthandler.enable(log.f)
+    except Exception:
+        pass
     bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
     try:
         bot.run()

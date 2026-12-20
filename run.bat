@@ -36,6 +36,10 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set PYTHONIOENCODING=utf-8
+if /i "%~1"=="run" (
+    ".venv\Scripts\pythonw.exe" main.py %*
+    exit /b 0
+)
 ".venv\Scripts\python.exe" main.py %*
 echo.
 echo ===== done =====
