@@ -444,7 +444,9 @@ class Bot:
     def step_to_train_page(self):
         self.log.info('--- 步骤3: 个人中心->我的培训->专业培训 ---')
         hover_wait = self.cfg['timing'].get('hover_wait', 0.8)
-        for attempt in range(3):
+        for attempt in range(4):
+            # 先把鼠标移开重置悬停状态：下拉框偶尔不展开（鼠标已在原位不触发 enter）
+            self._unhover_wiggle()
             items = self.capture_items()
             self.hover_text(items, '个人中心', exact=True)
             time.sleep(hover_wait)
@@ -455,6 +457,12 @@ class Bot:
                 if self.hover_text(items, '我的培训', exact=True):
                     got = True
                     break
+                if _ == 1:
+                    # 下拉框没展开：移走鼠标再移回来重新悬停
+                    self.log.warn('下拉框未展开，移开鼠标重悬停“个人中心”。')
+                    self._unhover_wiggle()
+                    self.hover_text(self.capture_items(), '个人中心', exact=True)
+                    time.sleep(hover_wait)
                 time.sleep(1.0)
             if not got:
                 self.log.warn('子菜单“我的培训”未展开，重试悬停链（%d）', attempt + 1)
@@ -477,6 +485,12 @@ class Bot:
                 return
             self.log.warn('点击“专业培训”未进入页面，重试悬停链（%d）', attempt + 1)
         self.handle_error('未进入专业培训页')
+
+    def _unhover_wiggle(self):
+        """鼠标移到窗口中部空白处，重置菜单悬停状态。"""
+        r = win.get_window_rect(self.hwnd)
+        win.mouse_move(r.left + r.width // 2, r.top + int(r.height * 0.6))
+        time.sleep(0.3)
 
     def study_classes(self):
         """学习中心主循环：逐课程探测专区进度（学习中心时间列不可靠），学未完成的。"""
