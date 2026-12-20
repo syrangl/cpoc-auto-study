@@ -250,7 +250,7 @@ class Bot:
         t = self._tab_x_template()
         th, tw = t.shape
         ox, oy = self._cap_origin()
-        lx, ly = label.cx - ox, label.cy - oy
+        lx, ly = int(label.cx - ox), int(label.cy - oy)
         best = None
         bs = 1e18
         for y in range(max(0, ly - 25), min(arr.shape[0] - th, ly + 25), 4):
@@ -492,7 +492,6 @@ class Bot:
             if allp and all(p >= 99 for p in allp):
                 self.log.info('课程《%s》所有小节均 100%%，已完成，跳过。', name)
                 self._done_courses.add(name)
-                self.close_tab(TAB_PLAYER)
                 self.close_tab(TAB_ZONE)
                 self.back_to_course_list()
                 time.sleep(1.5)
@@ -892,7 +891,6 @@ class Bot:
             # 所有小节均 100%：课程完成，关专区回学习中心并刷新，再找下一未完成课程
             self._zone_complete = True
             self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
-            self.close_tab(TAB_PLAYER)
             self.close_tab(TAB_ZONE)
             self.back_to_course_list()
             time.sleep(1.5)
@@ -906,7 +904,6 @@ class Bot:
             self.study_zone_next(self.capture_items())
         else:
             self.log.info('专区无学习按钮且无进度值，关闭专区回学习中心并刷新。')
-            self.close_tab(TAB_PLAYER)
             self.close_tab(TAB_ZONE)
             self.back_to_course_list()
             time.sleep(1.5)
