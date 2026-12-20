@@ -794,24 +794,68 @@ class Bot:
             items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
         if items is None:
             items = self._last_items or []
-        # 进入第一个未完成小节（视口内逐屏向下查找后点击）
-        if not self._click_first_unfinished():
-            # 整页都已完成：视为课程完成（调用方已扫过一遍仍可能并发变化）
-            self.log.info('专区内无未完成小节，视为课程完成。')
-            self._zone_complete = True
-            return
-        # 播放页判定只用标签签名：专区页也含“学习进度”文字，会误报
-        items = self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
-        if items is None:
-            self.handle_error('未进入课程播放页')
-            return
-        self.study_player()
+        # 循环：点第一个未完成小节 -> 播到 100% -> 关播放标签 -> 回专区刷新 -> 再找
+        rounds = 0
+        max_rounds = 400
+        while rounds < max_rounds:
+            rounds += 1
+            # 进入第一个未完成小节（视口内逐屏向下查找后点击）
+            if not self._click_first_unfinished():
+                # 整页都已完成：视为课程完成（调用方已扫过一遍仍可能并发变化）
+                self.log.info('专区内无未完成小节，视为课程完成。')
+                self._zone_complete = True
+                break
+            # 播放页判定只用标签签名：专区页也含“学习进度”文字，会误报
+            items = self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
+            if items is None:
+                self.handle_error('未进入课程播放页')
+                return self._zone_complete
+            self.study_player()
+            # 当前小节播到 100%：关播放标签，回专区刷新，再找下一个未完成小节
+            self.log.info('当前小节已 100%%：关闭播放标签，回专区刷新。')
+            self.close_tab(TAB_PLAYER)
+            self.switch_tab(TAB_ZONE)
+            time.sleep(1.0)
+            self._refresh_zone()
+        else:
+            self.log.warn('小节循环轮数超过上限 %d，结束本课程学习。', max_rounds)
+        # 步骤10：回专区刷新读取最新进度，确认课程完成
+        self.log.info('--- 步骤10: 回专区刷新读取最新进度 ---')
+        items = self.capture_items()
+        if not vision.find_text(items, TAB_ZONE):
+            hits = vision.find_text(self._tabs_items(items), TAB_ZONE)
+            if hits:
+                self.log.info('未处于专区，点击标签栏中的 %r。', TAB_ZONE)
+                self.click_item(hits[0])
+                time.sleep(1.5)
+            else:
+                self.log.warn('专区标签不存在，跳过步骤10。')
+                self._zone_complete = True
+                return self._zone_complete
+        # 回到专区后必须刷新页面：专区标签仍是旧页面，不会自动展示最新学习进度
+        self._refresh_zone()
+        # 用户要求：逐屏滚动到最底部，确认所有小节进度；全部 100% 才算课程完成
+        allp, left = self._zone_scan()
+        self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
+                      len(allp), min(allp) if allp else None, len(left))
+        if allp and all(p >= 99 for p in allp) and not left:
+            self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
+        else:
+            self.log.warn('专区仍见未完成内容（进度值 %d 个，学习按钮 %d 个），回课程列表继续。',
+                          len(allp), len(left))
+        self._zone_complete = True
+        self.close_tab(TAB_ZONE)
+        self.back_to_course_list()
+        time.sleep(1.5)
+        self.refresh()
+        if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
+            self.log.warn('关闭专区后未回到学习中心签名，继续以当前截图处理。')
         return self._zone_complete
 
     def study_player(self):
-        """播放页状态机：左下角进度仅对应当前小节；右侧章节列表需依次学完。
-        当前小节 >=99% -> 点“下节”切换；切不动或绕回已学小节 -> 本课程小节学完。"""
-        self.log.info('--- 步骤9: 课程播放页学习（依次学完各小节） ---')
+        """播放页状态机：左下角进度仅对应当前小节；播放到 >=99% 即返回，
+        由 study_zone 关闭播放标签、回专区刷新后再找下一个未完成小节。"""
+        self.log.info('--- 步骤9: 课程播放页学习当前小节 ---')
         items = self.capture_items()
         progress = self._read_progress(items)
         self.log.info('当前小节进度: %s', progress)
@@ -823,47 +867,19 @@ class Bot:
         stall_limit = self.cfg.get('player', {}).get('stall_unminimize_after', 3)
         last_prog = progress
         stall = 0
-        visited = set()  # 进度已 >=99 的小节
-        advance = 0
-        ok = True
+        guard = 0
         while True:
-            # 先检查再等待：当前小节已 >=99% 时直接切下一节，不白等
+            guard += 1
+            if guard > 2000:
+                self.log.warn('播放等待轮数超过上限，退出播放页状态机。')
+                return
             items = self.capture_items()
             prog = self._read_progress(items)
             cur = self._blue_section(items)
             self.log.info('检查进度: %s -> %s（当前小节: %s）', last_prog, prog, cur)
             if prog is not None and prog >= 99:
-                if cur:
-                    visited.add(cur)
-                chapters = self._chapter_items(items)
-                if chapters and all(c.text in visited for c in chapters):
-                    self.log.info('章节列表全部小节已学完（%d 个）。', len(chapters))
-                    break
-                advance += 1
-                if advance > 300:
-                    self.log.warn('小节切换次数超过上限，结束本课程学习。')
-                    break
-                # 切到下一小节：播放完毕弹窗“下一个” > 章节列表下一未学项 > 顶栏“下一节”
-                switched = False
-                if self._click_popup_next(items):
-                    self.log.info('点击播放完毕弹窗的“下一个”。')
-                    switched = True
-                else:
-                    nxt = self._next_chapter_item(items, visited)
-                    if nxt is not None:
-                        self.log.info('点击章节列表下一小节: %s', nxt.text)
-                        self.click_item(nxt)
-                        switched = True
-                    elif self._click_next_section(items):
-                        self.log.info('点击顶栏“下一节”。')
-                        switched = True
-                if not switched:
-                    self.log.info('无法切换小节，结束本课程学习。')
-                    break
-                time.sleep(4)
-                last_prog = self._read_progress(self.capture_items())
-                stall = 0
-                continue
+                self.log.info('当前小节播放完毕（%s%%）。', prog)
+                return
             if prog is not None and prog == last_prog:
                 stall += 1
                 if stall >= stall_limit and minimize:
@@ -874,7 +890,7 @@ class Bot:
             last_prog = prog
             if self._all_chapters_done(items):
                 self.log.info('章节目录显示全部完成。')
-                break
+                return
             if minimize:
                 self.log.info('最小化客户端，等待 %ds 后检查进度...', interval)
                 if not win.minimize_verified(self.hwnd, self.log):
@@ -885,52 +901,9 @@ class Bot:
                 if not self.ensure_front():
                     self.log.error('恢复窗口失败，暂停等待。')
                     self.handle_error('恢复窗口失败')
-                    ok = False
-                    break
+                    return
             else:
                 time.sleep(min(interval, 30))
-        self._zone_complete = ok
-        # 步骤10：关闭播放页，回专区
-        self.log.info('--- 步骤10: 关闭播放页，回专区并刷新读取最新进度 ---')
-        self.switch_tab(TAB_ZONE)
-        time.sleep(1.5)
-        # 确认已回到专区；若未回到（可能关错标签），尝试点击标签栏中的专区标签
-        items = self.capture_items()
-        if not vision.find_text(items, TAB_ZONE):
-            hits = vision.find_text(self._tabs_items(items), TAB_ZONE)
-            if hits:
-                self.log.info('未回到专区，点击标签栏中的 %r。', TAB_ZONE)
-                self.click_item(hits[0])
-                time.sleep(1.5)
-            else:
-                self.log.warn('关闭播放页后未找到专区，尝试直接刷新。')
-        # 回到专区后必须刷新页面：专区标签仍是旧页面，不会自动展示最新学习进度
-        items = self._refresh_zone()
-        # 用户要求：逐屏滚动到最底部，确认所有小节进度；全部 100% 才算课程完成
-        allp, left = self._zone_scan()
-        self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
-                      len(allp), min(allp) if allp else None, len(left))
-        if allp and all(p >= 99 for p in allp):
-            # 所有小节均 100%：课程完成，关专区回学习中心并刷新，再找下一未完成课程
-            self._zone_complete = True
-            self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
-            self.close_tab(TAB_ZONE)
-            self.back_to_course_list()
-            time.sleep(1.5)
-            self.refresh()
-            if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
-                self.log.warn('关闭专区后未回到学习中心签名，继续以当前截图处理。')
-            return
-        # 进度未到：还有学习按钮则继续下一节，否则关闭专区
-        if left:
-            self.log.info('专区仍有未完成小节（%d 个学习按钮），继续下一节。', len(left))
-            self.study_zone_next(self.capture_items())
-        else:
-            self.log.info('专区无学习按钮且无进度值，关闭专区回学习中心并刷新。')
-            self.close_tab(TAB_ZONE)
-            self.back_to_course_list()
-            time.sleep(1.5)
-            self.refresh()
 
     def _zone_scan(self, max_screens=14):
         """专区页逐屏滚动到最底部，收集整页的小节进度百分比与“学习”按钮。
