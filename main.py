@@ -213,6 +213,8 @@ def main():
         return cmd_probe(cfg, log, *(xs + [None] * (2 - len(xs))))
     if cmd == 'zone':
         return cmd_zone(cfg, log)
+    if cmd == 'tabx':
+        return cmd_tabx(cfg, log)
     log.error('未知命令: %s', cmd)
     return 2
 
