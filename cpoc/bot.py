@@ -16,6 +16,8 @@ import os
 import re
 import time
 
+import numpy as np
+
 from . import win, vision
 
 TAB_HOME = '中邮网院'
@@ -230,8 +232,44 @@ class Bot:
         if not self.switch_tab(TAB_CENTER):
             self.switch_tab(TAB_TRAIN)
 
-    def close_tab(self, tab_text, attempts=4):
-        """关闭指定标签页：中键点击标签（浏览器惯例）→ 右键菜单关闭 → 切到它 Ctrl+W。
+    _TAB_X_TPL = None
+
+    def _tab_x_template(self):
+        """叉号关闭按钮模板（灰度 numpy）。"""
+        if Bot._TAB_X_TPL is None:
+            from PIL import Image
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             'assets', 'tab_x.png')
+            Bot._TAB_X_TPL = np.asarray(
+                Image.open(p).convert('L'), dtype=np.float64)
+        return Bot._TAB_X_TPL
+
+    def _find_tab_x(self, arr, label):
+        """在标签右侧区域模板匹配叉号 glyphs，返回屏幕坐标或 None。
+        arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）。"""
+        t = self._tab_x_template()
+        th, tw = t.shape
+        ox, oy = self._cap_origin()
+        lx, ly = label.cx - ox, label.cy - oy
+        best = None
+        bs = 1e18
+        for y in range(max(0, ly - 25), min(arr.shape[0] - th, ly + 25), 4):
+            for x in range(max(0, lx + 40), min(arr.shape[1] - tw, lx + 700), 4):
+                s = float(np.mean((arr[y:y + th, x:x + tw] - t) ** 2))
+                if s < bs:
+                    bs = s
+                    best = (x, y)
+        if best is None or bs > 500:
+            return None
+        x, y = best
+        return (ox + x + tw // 2, oy + y + th // 2)
+
+    def _cap_origin(self):
+        data, stride, w, h, ox, oy = self._cap()
+        return ox, oy
+
+    def close_tab(self, tab_text, attempts=3):
+        """关闭指定标签页：模板匹配标签右侧的叉号并点击（该客户端唯一有效的关标签方式）。
         避免多次进出专区后遗留无用标签。标签不存在时直接返回 True。"""
         for _ in range(attempts):
             self.ensure_front()
@@ -241,32 +279,19 @@ class Bot:
                 self.log.info('标签 %r 已关闭/不存在。', tab_text)
                 return True
             tab = min(hits, key=lambda t: t.cx)
-            win.mouse_click(tab.cx, tab.cy, middle=True)
+            data, stride, w, h, ox, oy = self._cap()
+            arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
+            pos = self._find_tab_x(arr, tab)
+            if pos is None:
+                self.log.warn('未识别到标签 %r 的叉号。', tab_text)
+                return False
+            self.log.info('点击标签 %r 的叉号 @ (%d,%d)。', tab_text, pos[0], pos[1])
+            win.mouse_click(pos[0], pos[1])
             time.sleep(1.2)
-            if not self._tab_present(tab_text):
-                self.log.info('中键关闭标签 %r。', tab_text)
-                continue
-            win.mouse_click(tab.cx, tab.cy, right=True)
-            time.sleep(0.8)
-            items = self.capture_items()
-            close_hits = [it for it in items
-                          if it.text.strip() in ('关闭标签页', '关闭标签',
-                                                 '关闭此标签页', '关闭')]
-            if close_hits:
-                self.click_item(min(close_hits, key=lambda t: (t.cy, t.cx)))
-                time.sleep(1.0)
-                if not self._tab_present(tab_text):
-                    continue
-            win.key_press(0x1B)  # 收掉可能残留的右键菜单
-            time.sleep(0.3)
-            self.click_item(tab)
-            time.sleep(1.0)
-            win.key_combo(0x11, 0x57)
-            time.sleep(1.0)
         if self._tab_present(tab_text):
-            self.log.warn('标签 %r 多次尝试仍未关闭。', tab_text)
+            self.log.warn('点击叉号后标签 %r 仍未关闭。', tab_text)
             return False
-        self.log.info('标签 %r 已关闭。', tab_text)
+        self.log.info('叉号已关闭标签 %r。', tab_text)
         return True
 
     def _tab_present(self, tab_text):
