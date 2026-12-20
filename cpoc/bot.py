@@ -388,9 +388,16 @@ class Bot:
             hits = vision.find_text(self._tabs_items(items), TAB_HOME, exact=True)
             if hits:
                 self.log.info('不在首页，点击标签栏 %r 返回首页。', TAB_HOME)
-                self.click_item(hits[0])
-                time.sleep(2)
-                items = self.wait_signature(['常用功能', '培训分院'], timeout=15)
+                for attempt in range(3):
+                    self.ensure_front()
+                    self.click_item(hits[0])
+                    time.sleep(2)
+                    items = self.wait_signature(['常用功能', '培训分院'], timeout=10)
+                    if items is not None:
+                        break
+                    self.log.warn('点击 %r 未回首页，刷新重试（%d/3）。', TAB_HOME, attempt + 1)
+                    self.refresh()
+                    time.sleep(2)
         if items is None:
             self.handle_error('首页未就绪')
             return
