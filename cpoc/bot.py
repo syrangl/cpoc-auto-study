@@ -407,7 +407,9 @@ class Bot:
             allp, left = self._zone_scan()
             self.log.info('专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
                           len(allp), min(allp) if allp else None, len(left))
-            if allp and all(p >= 99 for p in allp) and not left:
+            # 判定只看进度值：未完成小节会显示 0%；100% 行可能仍带学习/复习按钮，
+            # 故不能用"无学习按钮"作完成条件。
+            if allp and all(p >= 99 for p in allp):
                 self.log.info('课程《%s》所有小节均 100%%，已完成，跳过。', name)
                 self._done_courses.add(name)
                 self.back_to_course_list()
@@ -807,7 +809,7 @@ class Bot:
         allp, left = self._zone_scan()
         self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
                       len(allp), min(allp) if allp else None, len(left))
-        if allp and all(p >= 99 for p in allp) and not left:
+        if allp and all(p >= 99 for p in allp):
             # 所有小节均 100%：课程完成，关专区回学习中心并刷新，再找下一未完成课程
             self._zone_complete = True
             self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
@@ -844,7 +846,17 @@ class Bot:
             for it in items:
                 for m in re.findall(r'(\d+(?:\.\d+)?)\s*%', it.text):
                     pcts.append(float(m))
-                if it.text.strip() == '学习':
+            # 行级配对：学习按钮所在行（同 cy±60）的进度决定它是否未完成；
+            # 100% 行的按钮（复习/重学）不计入 left，避免误点已完成小节。
+            for it in items:
+                if it.text.strip() != '学习':
+                    continue
+                row_pcts = []
+                for other in items:
+                    if abs(other.cy - it.cy) <= 60:
+                        row_pcts += [float(m) for m in
+                                     re.findall(r'(\d+(?:\.\d+)?)\s*%', other.text)]
+                if not row_pcts or min(row_pcts) < 99:
                     left.append(it)
             win.mouse_scroll(cx, cy, -3)
             time.sleep(1.0)
