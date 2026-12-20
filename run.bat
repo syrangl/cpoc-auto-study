@@ -36,10 +36,6 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set PYTHONIOENCODING=utf-8
-if /i "%~1"=="run" (
-    powershell -NoProfile -Command "Start-Process -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'main.py','run' -WindowStyle Hidden"
-    exit /b 0
-)
 ".venv\Scripts\python.exe" main.py %*
 echo.
 echo ===== done =====
