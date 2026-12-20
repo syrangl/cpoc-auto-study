@@ -556,7 +556,8 @@ class Bot:
         """扫描学习中心表格，返回第一个可学课程 (名称, 学习按钮)；无则 None。
         完成判定（用户规则，无需点进专区验证）：
         - “学习是否完成”列显示“已完成”；或
-        - “学习时长(分钟)” > “课程时长(分钟)”。
+        - “学习时长(分钟)” >= “课程时长(分钟)”（实测已完成课程两列相等，
+          未完成的学满不可能追平课程时长；用户原话为“大于”，取 >= 覆盖相等情形）。
         （“未完成”含“已完成”子串，需排除。）"""
         table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
         if not table.headers:
@@ -576,8 +577,8 @@ class Bot:
                               done, sv[:2], cv[:2], texts[:60])
             if done:
                 continue
-            if sv and cv and sv[0] > cv[0]:
-                self.log.info('学习时长 %s > 课程时长 %s，视为已完成，跳过。', sv[0], cv[0])
+            if sv and cv and sv[0] >= cv[0]:
+                self.log.info('学习时长 %s >= 课程时长 %s，视为已完成，跳过。', sv[0], cv[0])
                 continue
             name = max((it.text for it in row), key=len, default='')
             if name and any(dn and dn in texts for dn in self._done_courses):
