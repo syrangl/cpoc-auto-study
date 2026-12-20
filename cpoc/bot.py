@@ -9,7 +9,7 @@
   5-6  课程列表逐页找未完成课程（“已完成”行跳过；时间列不可靠不用）
  7-8  课程行“学习” -> 网院课程专区 -> 第一处“学习” -> 课程播放页
  9    读取学习进度与章节时长，最小化客户端等待，周期性恢复检查
- 10   章节学完：关播放页、回专区刷新、继续下一节；专区学完关专区回学习中心
+ 10   章节学完：关播放页与旧专区标签、重新进入专区（新标签加载取最新进度）继续下一节；专区学完关专区回学习中心
   整个培训班课程学完后流程结束。
 """
 import os
@@ -232,6 +232,69 @@ class Bot:
         都未命中时由 _ensure_target_class 自愈重选。"""
         if not self.switch_tab(TAB_CENTER):
             self.switch_tab(TAB_TRAIN)
+
+    def _reenter_zone_fresh(self):
+        """关闭旧专区标签，回课程列表重点目标课程行内“学习”重新进入专区。
+        实测本客户端网页视图不接受外部 F5（按键送不到页面焦点），旧专区标签
+        不会自动更新学习进度；新标签页加载必然取到服务器最新数据。
+        顺带关掉旧专区标签，避免反复进出遗留无用标签（用户要求）。"""
+        self.close_tab(TAB_ZONE)
+        self.back_to_course_list()
+        time.sleep(1.0)
+        target = None
+        for _ in range(3):
+            items = self.capture_items()
+            if self._on_course_list(items):
+                target = self._find_course_row(items, self._pending_course)
+                if target:
+                    break
+            time.sleep(1.5)
+        if not target:
+            self.log.warn('课程列表未定位到目标课程行（《%s》）。', self._pending_course)
+            return False
+        name, btn = target
+        self.log.info('重新进入专区：点击课程《%s》行内学习。', name)
+        self.click_item(btn)
+        if self.wait_signature(['tab:%s' % TAB_ZONE], timeout=30) is None:
+            self.log.warn('点击行内学习后未出现专区标签。')
+            return False
+        # 新标签可能仍在渲染：等内容出现（进度值或学习按钮）再返回
+        for _ in range(6):
+            its = self.capture_items()
+            if (any(it.text.strip() == '学习' for it in its)
+                    or any(re.search(r'\d+(?:\.\d+)?\s*%', it.text) for it in its)):
+                return True
+            time.sleep(1.5)
+        return True  # 超时也继续：_click_first_unfinished 自带逐屏重试
+
+    def _find_course_row(self, items, name):
+        """课程列表页定位目标课程行，返回 (课程名, 学习按钮)；找不到返回 None。
+        课程名会被 OCR 换行拆段：忽略空白做双向子串匹配。
+        名称未命中时兜底取第一个“未完成且有学习按钮”的行。"""
+        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        rows = table.rows if table.headers else []
+        want = re.sub(r'\s+', '', name or '')
+        fallback = None
+        for _y, row in rows:
+            texts = ' '.join(it.text for it in row)
+            if '。' in texts:
+                continue  # 页脚说明文字不是课程行
+            btns = [it for it in row if it.text.strip() == '学习']
+            if not btns:
+                continue
+            row_n = re.sub(r'\s+', '', texts)
+            if want and (want in row_n or row_n in want):
+                return (max((it.text for it in row), key=len, default=''), btns[0])
+            if fallback is None:
+                sv = table.col_values(row, '学习时长')
+                cv = table.col_values(row, '课程时长')
+                done = ('已完成' in texts and '未完成' not in texts) or \
+                    (sv and cv and sv[0] >= cv[0])
+                if not done and not any(dn and re.sub(r'\s+', '', dn) in row_n
+                                        for dn in self._done_courses):
+                    fallback = (max((it.text for it in row), key=len, default=''),
+                                btns[0])
+        return fallback
 
     _TAB_X_TPL = None
 
@@ -853,12 +916,15 @@ class Bot:
                 self.handle_error('未进入课程播放页')
                 return self._zone_complete
             self.study_player()
-            # 当前小节播到 100%：关播放标签，回专区刷新，再找下一个未完成小节
-            self.log.info('当前小节已 100%%：关闭播放标签，回专区刷新。')
+            # 当前小节播到 100%：本客户端网页视图不接受外部 F5（实测按 F5 并
+            # 点击还焦点后仍不重载），旧专区标签永远不会自动更新。改为把播放
+            # 与旧专区标签一并关闭，回课程列表重点行内“学习”进专区——新标签
+            # 页加载必然取到服务器最新进度。
+            self.log.info('当前小节已 100%%：关闭播放/专区标签，重新进入专区取最新进度。')
             self.close_tab(TAB_PLAYER)
-            self.switch_tab(TAB_ZONE)
-            time.sleep(1.0)
-            self._refresh_zone()
+            if not self._reenter_zone_fresh():
+                self.handle_error('重新进入专区失败')
+                return self._zone_complete
         else:
             self.log.warn('小节循环轮数超过上限 %d，结束本课程学习。', max_rounds)
         # 步骤10：回专区刷新读取最新进度，确认课程完成
@@ -874,8 +940,8 @@ class Bot:
                 self.log.warn('专区标签不存在，跳过步骤10。')
                 self._zone_complete = True
                 return self._zone_complete
-        # 回到专区后必须刷新页面：专区标签仍是旧页面，不会自动展示最新学习进度
-        self._refresh_zone()
+        # 专区页是刚加载的全新标签页（循环内每个小节播满后经 _reenter_zone_fresh
+        # 重新进入；首轮进入也是 study_classes 新点开的标签），进度已是最新，无需刷新。
         # 用户要求：逐屏滚动到最底部，确认所有小节进度；全部 100% 才算课程完成
         allp, left = self._zone_scan()
         self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
@@ -991,49 +1057,6 @@ class Bot:
         win.mouse_scroll(cx, cy, 60)
         time.sleep(1.0)
         return pcts, left
-
-    def _refresh_zone(self, timeout=20):
-        """刷新专区页并确认重载真的发生。
-        专区页不会自动更新学习进度，关播放页回来时必须刷新后才能读到最新值。
-        F5 只有在焦点位于网页视图时才生效：点叉号关标签/点标签切换后焦点可能
-        停在标签栏上，此时 F5 不会重载页面——故重试时先再点一次专区标签
-        （点已激活标签只把焦点还给页面，无副作用）。
-        返回重载完成后的 items（全部重试失败则返回当前截图）。"""
-        self.ensure_front()
-        for attempt in range(1, 4):
-            if attempt > 1:
-                hits = vision.find_text(self._tabs_items(self.capture_items()),
-                                        TAB_ZONE, exact=False)
-                if hits:
-                    self.log.info('重试刷新：先点回专区标签以还焦点给页面。')
-                    self.click_item(hits[0])
-                    time.sleep(1.0)
-            self.log.info('刷新专区页（F5，第 %d 次尝试）...', attempt)
-            win.key_press(0x73)  # F5
-            # 等旧内容被替换：「学习进度」文字消失（重载快时可能错过；12s 窗口）
-            t0 = time.time()
-            gone = False
-            while time.time() - t0 < 12:
-                items = self.capture_items()
-                if not vision.find_text(items, '学习进度'):
-                    gone = True
-                    break
-                time.sleep(0.5)
-            if not gone:
-                self.log.warn('F5 未触发页面重载（第 %d 次尝试），换策略重试。', attempt)
-                continue
-            # 等重载完成：「学习进度」文字重新出现
-            t0 = time.time()
-            while time.time() - t0 < timeout:
-                items = self.capture_items()
-                if vision.find_text(items, '学习进度'):
-                    self.log.info('专区页刷新完成（第 %d 次尝试）。', attempt)
-                    return items
-                time.sleep(1.0)
-            self.log.warn('等待专区页重载完成超时，以当前截图继续。')
-            return self.capture_items()
-        self.log.warn('3 次尝试后专区页仍未重载，以当前截图继续（进度可能过期）。')
-        return self.capture_items()
 
     def _blue_section(self, items):
         """右侧章节列表中当前播放小节字体为蓝色：按像素检测返回其文本。"""
