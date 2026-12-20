@@ -65,6 +65,7 @@ class Bot:
         self._zone_complete = False  # 最近一次专区循环是否以课程完成结束
         self._zone_depth = 0         # 同一课程内“回专区->继续下一节”重入计数（防死循环）
         self._target_class = ''      # 用户指定的培训班名（步骤3.5 选择用）
+        self._done_sections = set()   # 本课程内已完成小节名，防止回专区后误入已完成小节
 
     # ---------- 基础 ----------
 
@@ -830,6 +831,7 @@ class Bot:
         self.log.info('--- 步骤7-8: 网院课程专区 -> 课程播放 ---')
         self._zone_complete = False
         self._zone_depth = 0
+        self._done_sections = set()   # 新课程重置已完成小节记录
         if items is None:
             items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
         if items is None:
@@ -919,6 +921,9 @@ class Bot:
             self.log.info('检查进度: %s -> %s（当前小节: %s）', last_prog, prog, cur)
             if prog is not None and prog >= 99:
                 self.log.info('当前小节播放完毕（%s%%）。', prog)
+                if cur:
+                    self._done_sections.add(cur)
+                    self.log.info('已记录完成小节: %r（本课程内不再进入该小节）', cur)
                 return
             if prog is not None and prog == last_prog:
                 stall += 1
@@ -967,6 +972,8 @@ class Bot:
             for it in items:
                 if it.text.strip() != '学习':
                     continue
+                if self._row_is_done(it, items):
+                    continue
                 row_pcts = []
                 for other in items:
                     if abs(other.cy - it.cy) <= 60:
@@ -986,26 +993,46 @@ class Bot:
         return pcts, left
 
     def _refresh_zone(self, timeout=20):
-        """F5 刷新专区页并等待重载完成。
+        """刷新专区页并确认重载真的发生。
         专区页不会自动更新学习进度，关播放页回来时必须刷新后才能读到最新值。
-        返回重载完成后的 items（超时则返回当前截图）。"""
+        F5 只有在焦点位于网页视图时才生效：点叉号关标签/点标签切换后焦点可能
+        停在标签栏上，此时 F5 不会重载页面——故重试时先再点一次专区标签
+        （点已激活标签只把焦点还给页面，无副作用）。
+        返回重载完成后的 items（全部重试失败则返回当前截图）。"""
         self.ensure_front()
-        win.key_press(0x73)  # F5
-        # 等旧内容被替换：「学习进度」文字消失（重载快时可能跳过，超时也继续）
-        t0 = time.time()
-        while time.time() - t0 < 8:
-            items = self.capture_items()
-            if not vision.find_text(items, '学习进度'):
-                break
-            time.sleep(1.0)
-        # 等重载完成：「学习进度」文字重新出现
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            items = self.capture_items()
-            if vision.find_text(items, '学习进度'):
-                return items
-            time.sleep(1.0)
-        self.log.warn('等待专区页刷新完成超时，以当前截图继续。')
+        for attempt in range(1, 4):
+            if attempt > 1:
+                hits = vision.find_text(self._tabs_items(self.capture_items()),
+                                        TAB_ZONE, exact=False)
+                if hits:
+                    self.log.info('重试刷新：先点回专区标签以还焦点给页面。')
+                    self.click_item(hits[0])
+                    time.sleep(1.0)
+            self.log.info('刷新专区页（F5，第 %d 次尝试）...', attempt)
+            win.key_press(0x73)  # F5
+            # 等旧内容被替换：「学习进度」文字消失（重载快时可能错过；12s 窗口）
+            t0 = time.time()
+            gone = False
+            while time.time() - t0 < 12:
+                items = self.capture_items()
+                if not vision.find_text(items, '学习进度'):
+                    gone = True
+                    break
+                time.sleep(0.5)
+            if not gone:
+                self.log.warn('F5 未触发页面重载（第 %d 次尝试），换策略重试。', attempt)
+                continue
+            # 等重载完成：「学习进度」文字重新出现
+            t0 = time.time()
+            while time.time() - t0 < timeout:
+                items = self.capture_items()
+                if vision.find_text(items, '学习进度'):
+                    self.log.info('专区页刷新完成（第 %d 次尝试）。', attempt)
+                    return items
+                time.sleep(1.0)
+            self.log.warn('等待专区页重载完成超时，以当前截图继续。')
+            return self.capture_items()
+        self.log.warn('3 次尝试后专区页仍未重载，以当前截图继续（进度可能过期）。')
         return self.capture_items()
 
     def _blue_section(self, items):
@@ -1112,6 +1139,8 @@ class Bot:
         for it in items:
             if it.text.strip() != '学习':
                 continue
+            if self._row_is_done(it, items):
+                continue
             row_pcts = []
             for other in items:
                 if abs(other.cy - it.cy) <= 60:
@@ -1122,6 +1151,19 @@ class Bot:
         if not cands:
             return None
         return min(cands, key=lambda t: (t.cy, t.cx))
+
+    def _row_is_done(self, it, items):
+        """按钮所在行（同 cy±60）是否为已知已完成小节：与 study_player 记录的
+        小节名做忽略空白的子串匹配。OCR 漏读进度值时防止误入已完成小节。"""
+        if not self._done_sections:
+            return False
+        row = ''.join(o.text for o in items if abs(o.cy - it.cy) <= 60)
+        row_n = re.sub(r'\s+', '', row)
+        for name in self._done_sections:
+            n = re.sub(r'\s+', '', name)
+            if len(n) >= 3 and n in row_n:
+                return True
+        return False
 
     def _tabs_items(self, items):
         r = win.get_window_rect(self.hwnd)
