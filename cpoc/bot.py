@@ -539,14 +539,32 @@ class Bot:
             self.log.warn('学习主循环达到轮次上限（60），退出以防死循环。')
 
     def _scan_row_target(self, items):
-        """扫描学习中心表格，返回第一个可学课程 (名称, 学习按钮)；无则 None。"""
+        """扫描学习中心表格，返回第一个可学课程 (名称, 学习按钮)；无则 None。
+        完成判定（用户规则，无需点进专区验证）：
+        - “学习是否完成”列显示“已完成”；或
+        - “学习时长(分钟)” > “课程时长(分钟)”。
+        （“未完成”含“已完成”子串，需排除。）"""
         table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        if not table.headers:
+            self.log.warn('课程列表表头未识别到，行扫描跳过。')
+            return None
+        shown = 0
         for _y, row in (table.rows if table.headers else []):
             texts = ' '.join(it.text for it in row)
-            if '已完成' in texts:
-                continue
             if '。' in texts:
                 continue  # 页脚说明文字（整句带句号）不是课程行
+            sv = table.col_values(row, '学习时长')
+            cv = table.col_values(row, '课程时长')
+            done = '已完成' in texts and '未完成' not in texts
+            if shown < 8:
+                shown += 1
+                self.log.info('行判定: 已完成=%s 学习时长=%s 课程时长=%s | %s',
+                              done, sv[:2], cv[:2], texts[:60])
+            if done:
+                continue
+            if sv and cv and sv[0] > cv[0]:
+                self.log.info('学习时长 %s > 课程时长 %s，视为已完成，跳过。', sv[0], cv[0])
+                continue
             name = max((it.text for it in row), key=len, default='')
             if name and any(dn and dn in texts for dn in self._done_courses):
                 continue
