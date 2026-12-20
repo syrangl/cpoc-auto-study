@@ -151,6 +151,24 @@ def cmd_zone(cfg, log):
     return 0
 
 
+def cmd_tabx(cfg, log):
+    """调试：标签栏叉号模板匹配（悬停标签后匹配并裁图存盘）。"""
+    log = Log(os.path.join(BASE, 'logs', 'tabx_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
+    bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
+    bot.boot()
+    items = bot.capture_items()
+    tabs = bot._tabs_items(items)
+    for it in sorted(tabs, key=lambda t: t.cx):
+        log.info('tabx: 标签栏 item (%d,%d) %r', it.cx, it.cy, it.text)
+    name = sys.argv[2] if len(sys.argv) > 2 else '网院课程专区'
+    hits = vision.find_text(tabs, name, exact=False)
+    if not hits:
+        log.error('tabx: 标签栏未找到 %r', name)
+        return 1
+    bot._tab_x_debug(min(hits, key=lambda t: t.cx))
+    return 0
+
+
 def cmd_selftest_ops(cfg, log):
     """能力探测：最小化/恢复链路（含兜底），结束后恢复原状态。"""
     from cpoc.bot import taskbar_restore

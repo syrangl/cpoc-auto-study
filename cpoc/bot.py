@@ -244,7 +244,7 @@ class Bot:
                 Image.open(p).convert('L'), dtype=np.float64)
         return Bot._TAB_X_TPL
 
-    def _find_tab_x(self, arr, label):
+    def _find_tab_x(self, arr, label, thr=250):
         """在标签右侧区域模板匹配叉号 glyphs，返回屏幕坐标或 None。
         arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）。"""
         t = self._tab_x_template()
@@ -259,11 +259,29 @@ class Bot:
                 if s < bs:
                     bs = s
                     best = (x, y)
-        if best is None or bs > 250:
+        if best is None or bs > thr:
             return None
         x, y = best
         self._x_score = bs
         return (ox + x + tw // 2, oy + y + th // 2)
+
+    def _tab_x_debug(self, label):
+        """调试：悬停标签后匹配叉号，日志打印最佳分数/位置，并裁标签栏图存盘。"""
+        win.mouse_move(label.cx, label.cy)
+        time.sleep(0.8)
+        data, stride, w, h, ox, oy = self._cap()
+        arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
+        pos = self._find_tab_x(arr, label, thr=1e9)
+        self.log.info('tabx: 标签屏幕(%d,%d) 最佳匹配 score=%.1f pos=%s',
+                      label.cx, label.cy, getattr(self, '_x_score', -1), pos)
+        from PIL import Image
+        img = Image.fromarray(vision.rgb_array((data, stride, w, h)))
+        lx, ly = int(label.cx - ox), int(label.cy - oy)
+        box = (max(0, lx - 150), max(0, ly - 70), min(w, lx + 750), min(h, ly + 70))
+        p = os.path.join(self.shots, 'tabx_debug.png')
+        img.crop(box).save(p)
+        self.log.info('tabx: 裁图 %s box=%s', p, box)
+        return pos
 
     def _cap_origin(self):
         data, stride, w, h, ox, oy = self._cap()
