@@ -245,8 +245,12 @@ class Bot:
     def run(self):
         self.boot()
         self._resolve_target_class()
-        self.step_to_branch()
-        self.step_to_train_page()
+        # 已在培训班列表页则直接选择（支持从专业培训页开始调试/运行）
+        if self.wait_signature(['培训班名称'], timeout=5) is not None:
+            self.log.info('已在培训班列表页，跳过步骤1-3。')
+        else:
+            self.step_to_branch()
+            self.step_to_train_page()
         self._choose_training_class()
         self.study_classes()
         self.log.info('===== 全部流程结束 =====')
@@ -578,7 +582,7 @@ class Bot:
         while time.time() - t0 < 900:
             try:
                 with open(sel_path, encoding='utf-8') as f:
-                    content = f.read().strip()
+                    content = f.read().lstrip('\ufeff').strip()
             except OSError:
                 content = ''
             if content and content != ans:
@@ -605,7 +609,7 @@ class Bot:
             while time.time() - t0 < 900:
                 try:
                     with open(sel_path, encoding='utf-8') as f:
-                        content = f.read().strip()
+                        content = f.read().lstrip('\ufeff').strip()
                 except OSError:
                     content = ''
                 if content and content != ans:
