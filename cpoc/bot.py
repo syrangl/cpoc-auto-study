@@ -1126,6 +1126,7 @@ class Bot:
         def sig(its):
             return tuple(sorted(it.text.strip() for it in its if it.text.strip()))
 
+        scrolled = False
         for _ in range(max_screens):
             for it in items:
                 pcts.extend(pct_values(it.text))
@@ -1146,7 +1147,29 @@ class Bot:
             time.sleep(1.0)
             items2 = self.capture_items()
             if sig(items2) == sig(items):
-                break  # 画面不再变化 => 已到底部
+                if scrolled:
+                    break  # 画面不再变化 => 已到底部
+                # 首次滚动无变化：可能是滚轮事件没生效（前台被瞬间抢占等），
+                # 此时只收到首屏内容，极易误判“全部完成”（2026-12-21 实测：
+                # 19 小节的课只收到首屏 7 个值就被判完成）。重新置前+加大
+                # 滚动量复核一次；仍无变化才接受（单屏页或真到底）。
+                self.log.warn('专区滚动首次无变化，复核是否到底（重聚焦+加大滚动量）。')
+                moved = False
+                for _k in range(1):
+                    self.ensure_front()
+                    win.mouse_scroll(cx, cy, -6)
+                    time.sleep(1.5)
+                    items2 = self.capture_items()
+                    if sig(items2) != sig(items):
+                        moved = True
+                        break
+                if not moved:
+                    self.log.warn('复核后滚动仍无变化（单屏页或已到底），扫描结束。')
+                    break
+                scrolled = True
+                items = items2
+                continue
+            scrolled = True
             items = items2
         # 滚回顶部，保证后续点击的按钮在视口内
         win.mouse_scroll(cx, cy, 60)
