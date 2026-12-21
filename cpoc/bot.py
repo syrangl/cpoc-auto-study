@@ -66,6 +66,7 @@ class Bot:
         self._zone_depth = 0         # 同一课程内“回专区->继续下一节”重入计数（防死循环）
         self._target_class = ''      # 用户指定的培训班名（步骤3.5 选择用）
         self._done_sections = set()   # 本课程内已完成小节名，防止回专区后误入已完成小节
+        self._last_click_row = ''     # 最近一次点专区“学习”按钮所在行标题（进入即100%且读不到小节名时兜底记录）
 
     # ---------- 基础 ----------
 
@@ -399,9 +400,11 @@ class Bot:
         return False
 
     def refresh(self):
+        """旧标签页“刷新”占位：实测本客户端网页视图不接受外部 F5（按键送不到
+        页面焦点，见 README 第七节实测结论），不再发键，仅置前等待。需要最新
+        数据的页面一律用“关旧标签重进”（_reenter_zone_fresh / study_classes 新点标签）。"""
         self.ensure_front()
-        win.key_press(0x73)  # F5
-        time.sleep(1.5)
+        time.sleep(1.0)
 
     def handle_error(self, msg):
         p = self.shot('error')
@@ -920,7 +923,7 @@ class Bot:
             # 点击还焦点后仍不重载），旧专区标签永远不会自动更新。改为把播放
             # 与旧专区标签一并关闭，回课程列表重点行内“学习”进专区——新标签
             # 页加载必然取到服务器最新进度。
-            self.log.info('当前小节已 100%%：关闭播放/专区标签，重新进入专区取最新进度。')
+            self.log.info('当前小节已 100%：关闭播放/专区标签，重新进入专区取最新进度。')
             self.close_tab(TAB_PLAYER)
             if not self._reenter_zone_fresh():
                 self.handle_error('重新进入专区失败')
@@ -947,7 +950,7 @@ class Bot:
         self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
                       len(allp), min(allp) if allp else None, len(left))
         if allp and all(p >= 99 for p in allp) and not left:
-            self.log.info('专区所有小节均 100%%，课程完成，关闭专区回学习中心并刷新。')
+            self.log.info('专区所有小节均 100%，课程完成，关闭专区回学习中心并刷新。')
         else:
             self.log.warn('专区仍见未完成内容（进度值 %d 个，学习按钮 %d 个），回课程列表继续。',
                           len(allp), len(left))
@@ -973,9 +976,13 @@ class Bot:
         minimize = self.cfg.get('player', {}).get('minimize_during_study', True) and playing
         interval = self.cfg.get('player', {}).get('check_interval', 120)
         stall_limit = self.cfg.get('player', {}).get('stall_unminimize_after', 3)
+        restore_timeout = int(self.cfg.get('player', {}).get('restore_timeout', 180))
+        if progress is not None and progress >= 99:
+            self.log.warn('进入播放页即显示已完成（%s%%），无需等待。', progress)
         last_prog = progress
         stall = 0
         guard = 0
+        first_read = True
         while True:
             guard += 1
             if guard > 2000:
@@ -985,11 +992,19 @@ class Bot:
             prog = self._read_progress(items)
             cur = self._blue_section(items)
             self.log.info('检查进度: %s -> %s（当前小节: %s）', last_prog, prog, cur)
+            first = first_read
+            first_read = False
             if prog is not None and prog >= 99:
                 self.log.info('当前小节播放完毕（%s%%）。', prog)
                 if cur:
                     self._done_sections.add(cur)
                     self.log.info('已记录完成小节: %r（本课程内不再进入该小节）', cur)
+                elif first and self._last_click_row:
+                    # 进入即 100% 且蓝字小节名未读到（OCR 漏读/弹窗遮挡）时的兜底：
+                    # 记录本次点击所在行标题，防止专区行进度与播放页不一致时反复
+                    # 点进同一个小节形成死循环。
+                    self._done_sections.add(self._last_click_row)
+                    self.log.info('已记录完成小节（按所在行标题兜底）: %r', self._last_click_row)
                 return
             if prog is not None and prog == last_prog:
                 stall += 1
@@ -1009,12 +1024,32 @@ class Bot:
                     minimize = False
                     continue
                 time.sleep(interval)
-                if not self.ensure_front():
-                    self.log.error('恢复窗口失败，暂停等待。')
+                # 恢复失败多为前台锁（用户正在操作其他窗口），属暂时状态：
+                # 最小化期间视频照常播放、学习时长照记，重试一段时间再放弃，
+                # 避免一次短暂干扰就中断整轮流程（监督环重启会丢失导航节奏）。
+                if not self._restore_with_retry(restore_timeout):
+                    self.log.error('恢复窗口失败（重试 %ds 仍失败），暂停等待。', restore_timeout)
                     self.handle_error('恢复窗口失败')
                     return
             else:
                 time.sleep(min(interval, 30))
+
+    def _restore_with_retry(self, timeout):
+        """最小化等待后恢复窗口：前台锁导致的失败是暂时状态，按固定间隔重试直到超时。"""
+        wait = int(self.cfg.get('player', {}).get('restore_retry_wait', 10))
+        deadline = time.time() + timeout
+        attempt = 0
+        while True:
+            attempt += 1
+            if self.ensure_front():
+                if attempt > 1:
+                    self.log.info('客户端窗口恢复成功（第 %d 次重试）。', attempt - 1)
+                return True
+            remain = int(deadline - time.time())
+            if remain <= 0:
+                return False
+            self.log.warn('客户端窗口恢复失败，%ds 后重试（剩余 %ds）...', wait, remain)
+            time.sleep(min(wait, remain))
 
     def _zone_scan(self, max_screens=14):
         """专区页逐屏滚动到最底部，收集整页的小节进度百分比与“学习”按钮。
@@ -1150,6 +1185,7 @@ class Bot:
             items = self.capture_items()
             btn = self._first_unfinished_btn(items)
             if btn is not None:
+                self._last_click_row = self._row_title(btn, items)
                 self.click_item(btn)
                 return True
             win.mouse_scroll(cx, cy, -3)
@@ -1174,6 +1210,23 @@ class Bot:
         if not cands:
             return None
         return min(cands, key=lambda t: (t.cy, t.cx))
+
+    def _row_title(self, btn, items):
+        """专区“学习”按钮所在行的小节名候选：按钮左侧文本中最长的一条
+        （排除纯进度值与按钮字样）。供进入播放即 100% 且蓝字小节名读不到时兜底。"""
+        skip_exact = {'学习', '复习', '已完成', '未完成', '查看', '下载', '开始学习', '重新学习'}
+        best = ''
+        for o in items:
+            if abs(o.cy - btn.cy) > 60 or o.cx >= btn.cx:
+                continue
+            t = o.text.strip()
+            if not t or t in skip_exact:
+                continue
+            if re.fullmatch(r'[\d\s.%（）()]+', t):
+                continue
+            if len(t) > len(best):
+                best = t
+        return best
 
     def _row_is_done(self, it, items):
         """按钮所在行（同 cy±60）是否为已知已完成小节：与 study_player 记录的
