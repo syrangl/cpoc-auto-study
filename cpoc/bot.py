@@ -574,11 +574,18 @@ class Bot:
                 target = self._scan_row_target(items)
             if target is None:
                 self.log.info('本页无可学课程，翻页。')
-                items = self._last_items
-                if not self.click_text(items, '下一页') and not self.click_text(items, '下页'):
+                # 必须用最新截屏找分页条：_last_items 是课程列表渲染完成前的早期
+                # 截图（不含分页条），拿它翻页会把“有下一页”误判成“没有下一页”
+                # （2026-12-21 实测 bug）。
+                fp = self._page_fingerprint(items)
+                if not self._click_page_next(items):
                     self.log.info('没有下一页，本培训班完成。')
                     break
                 time.sleep(2.5)
+                items2 = self.capture_items()
+                if fp and self._page_fingerprint(items2) == fp:
+                    self.log.warn('点击下一页后页面内容未变化，视为已到最后一页。')
+                    break
                 continue
             name, btn = target
             self._pending_course = name
@@ -772,8 +779,45 @@ class Bot:
         except OSError as e:
             self.log.warn('class_list.txt 写入失败: %r', e)
 
-    def _click_page_next(self, items):
-        return self.click_text(items, '下一页')
+    def _click_page_next(self, items=None):
+        """点击列表页“下一页”：先查传入截图，未命中则重新截屏并向下滚动再找
+        （分页条可能位于折叠线下）。返回是否点击成功。"""
+        r = win.get_window_rect(self.hwnd)
+        cx = r.left + r.width // 2
+        cy = r.top + int(r.height * 0.6)
+        for attempt in range(4):
+            its = items if (items and attempt == 0) else self.capture_items()
+            items = its
+            for q in ('下一页', '下页'):
+                hits = vision.find_text(its, q)
+                if hits:
+                    self.click_item(min(hits, key=lambda t: t.cy))
+                    return True
+            win.mouse_scroll(cx, cy, -3)
+            time.sleep(1.0)
+        return False
+
+    def _page_fingerprint(self, items):
+        """课程列表页指纹：前三行的课程名+时长列值，用于判断翻页是否真的生效
+        （最后一页“下一页”禁用时点击无效，靠指纹不变识别）。"""
+        try:
+            table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        except Exception:
+            return ''
+        rows = table.rows if table.headers else []
+        parts = []
+        for _y, row in rows[:3]:
+            texts = ' '.join(it.text for it in row)
+            if '。' in texts:
+                continue
+            name = max((it.text for it in row if it.text.strip() != '学习'),
+                       key=len, default='')
+            sv = table.col_values(row, '学习时长')
+            cv = table.col_values(row, '课程时长')
+            parts.append(re.sub(r'\s+', '', name)[:24] + '|' +
+                         ','.join(str(v) for v in sv) + ',' +
+                         ','.join(str(v) for v in cv))
+        return '||'.join(parts)
 
     def _choose_training_class(self):
         """步骤3.5：确定目标培训班。配置/参数有名字则直接选择（含翻页）；
