@@ -581,9 +581,16 @@ class Bot:
                 if not self._click_page_next(items):
                     self.log.info('没有下一页，本培训班完成。')
                     break
-                time.sleep(2.5)
-                items2 = self.capture_items()
-                if fp and self._page_fingerprint(items2) == fp:
+                # 翻页后新页表格渲染需数秒（实测约 5-7s）：等指纹变化再判定，
+                # 等满窗口仍不变才认为“下一页”禁用（已到最后一页），避免把
+                # 加载慢误判成末页而漏学后续页课程。
+                fp2 = ''
+                for _ in range(3):
+                    time.sleep(3.0)
+                    fp2 = self._page_fingerprint(self.capture_items())
+                    if fp2 != fp:
+                        break
+                if fp and fp2 == fp:
                     self.log.warn('点击下一页后页面内容未变化，视为已到最后一页。')
                     break
                 continue
