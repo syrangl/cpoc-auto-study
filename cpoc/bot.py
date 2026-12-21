@@ -32,6 +32,17 @@ class BotError(Exception):
     pass
 
 
+def pct_values(text):
+    """解析文本中的百分比值，过滤 OCR 越界脏数据（实测 2026-12-21 出现过
+    21284163.0% 这类值：越界即视为无效读数，避免脏值触发误判完成/误跳过）。"""
+    out = []
+    for m in re.finditer(r'(\d+(?:\.\d+)?)\s*%', text):
+        v = float(m.group(1))
+        if 0.0 <= v <= 100.0:
+            out.append(v)
+    return out
+
+
 def taskbar_restore(hwnd, log, cfg):
     """兜底：OCR 任务栏，点击客户端按钮恢复窗口。返回是否成功。"""
     try:
@@ -1117,8 +1128,7 @@ class Bot:
 
         for _ in range(max_screens):
             for it in items:
-                for m in re.findall(r'(\d+(?:\.\d+)?)\s*%', it.text):
-                    pcts.append(float(m))
+                pcts.extend(pct_values(it.text))
             # 行级配对：学习按钮所在行（同 cy±60）的进度决定它是否未完成；
             # 100% 行的按钮（复习/重学）不计入 left，避免误点已完成小节。
             for it in items:
@@ -1129,8 +1139,7 @@ class Bot:
                 row_pcts = []
                 for other in items:
                     if abs(other.cy - it.cy) <= 60:
-                        row_pcts += [float(m) for m in
-                                     re.findall(r'(\d+(?:\.\d+)?)\s*%', other.text)]
+                        row_pcts += pct_values(other.text)
                 if not row_pcts or min(row_pcts) < 99:
                     left.append(it)
             win.mouse_scroll(cx, cy, -3)
@@ -1254,8 +1263,7 @@ class Bot:
             row_pcts = []
             for other in items:
                 if abs(other.cy - it.cy) <= 60:
-                    row_pcts += [float(m) for m in
-                                 re.findall(r'(\d+(?:\.\d+)?)\s*%', other.text)]
+                    row_pcts += pct_values(other.text)
             if not row_pcts or min(row_pcts) < 99:
                 cands.append(it)
         if not cands:
@@ -1299,22 +1307,22 @@ class Bot:
 
     def _read_progress(self, items):
         for it in items:
-            m = re.search(r'(\d+(?:\.\d+)?)\s*%', it.text)
-            if m and ('进度' in it.text or '学习' in it.text):
-                return float(m.group(1))
-        # 进度可能与“学习进度”标签分离
+            vals = pct_values(it.text)
+            if vals and ('进度' in it.text or '学习' in it.text):
+                return vals[0]
+        # 进度可能与“学习进度”标签分离（无 % 号，同样做范围校验）
         lab = vision.find_text(items, '学习进度')
         if lab:
             near = [it for it in items if abs(it.cy - lab[0].cy) < 40 and it.cx > lab[0].cx]
             for it in sorted(near, key=lambda t: t.cx)[:3]:
                 m = re.search(r'(\d+(?:\.\d+)?)\s*%?', it.text)
-                if m:
+                if m and 0.0 <= float(m.group(1)) <= 100.0:
                     return float(m.group(1))
         # 兜底：播放页底部栏是深色底小白色字，整页 OCR 常漏值；裁剪+放大重试
         for it in self._ocr_bottom():
-            m = re.search(r'(\d+(?:\.\d+)?)\s*%', it.text)
-            if m:
-                return float(m.group(1))
+            vals = pct_values(it.text)
+            if vals:
+                return vals[0]
         return None
 
     def _ocr_bottom(self, frac=0.08, scale=2):
