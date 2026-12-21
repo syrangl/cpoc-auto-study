@@ -132,6 +132,12 @@ def cmd_run(cfg, log):
         import traceback
         log.error('运行异常: %r\n%s', e, traceback.format_exc())
         return 1
+    except BaseException as e:
+        # KeyboardInterrupt / SystemExit 等非 Exception 也写日志文件：
+        # 否则 traceback 只进控制台窗口，日志里出现"无 Traceback 静默退出"（2026-12-21 实测）。
+        import traceback
+        log.error('运行中断(非Exception): %r\n%s', e, traceback.format_exc())
+        return 1
 
 
 def cmd_zone(cfg, log):
