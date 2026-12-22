@@ -125,6 +125,29 @@ def cmd_run(cfg, log):
     except Exception:
         pass
     bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
+    # 托管学习期间静音客户端音频会话（按应用、不动系统音量）；退出时恢复。
+    # 音频会话只在视频渲染时才登记，一次性静音盖不住后出现的新会话 =>
+    # 后台线程每 5s 重新静音（SetMute 幂等），覆盖播放开始/切节新会话。
+    mute_on = bool(cfg.get('player', {}).get('mute_video', True))
+    stop = None
+    th = None
+    if mute_on:
+        from cpoc import audio
+        import threading
+        stop = threading.Event()
+
+        def _mute_loop():
+            logged = False
+            while not stop.is_set():
+                n = audio.set_client_mute(True)
+                if n and not logged:
+                    logged = True
+                    log.info('已静音客户端音频会话 %d 个（视频音频正在渲染）。', n)
+                stop.wait(5.0)
+
+        th = threading.Thread(target=_mute_loop, daemon=True)
+        th.start()
+        log.info('客户端音频会话静音线程已启动（每 5s 复静音新会话）。')
     try:
         bot.run()
         return 0
@@ -138,6 +161,15 @@ def cmd_run(cfg, log):
         import traceback
         log.error('运行中断(非Exception): %r\n%s', e, traceback.format_exc())
         return 1
+    finally:
+        if mute_on:
+            from cpoc import audio
+            if stop is not None:
+                stop.set()
+            if th is not None:
+                th.join(timeout=2)
+            log.info('退出清理: 恢复客户端音频会话 %d 个。',
+                     audio.set_client_mute(False))
 
 
 def cmd_unlock(cfg, log):
@@ -153,6 +185,18 @@ def cmd_unlock(cfg, log):
     log.info('解锁后弹窗仍在: %s', bot._popup_present(ok_items))
     p = bot.shot('unlock_after')
     log.info('解锁后截图: %s', p)
+    return 0
+
+
+def cmd_mute(cfg, log, mute=True):
+    """调试：系统级按应用静音/恢复客户端音频会话（pycaw），并回读状态。"""
+    from cpoc import audio
+    n = audio.set_client_mute(mute)
+    vals = audio.get_client_mute()
+    log.info('set_client_mute(%s): 操作会话数=%d 回读=%s', mute, n, vals)
+    if n < 0:
+        log.warn('pycaw 不可用（请先 pip install pycaw）。')
+        return 1
     return 0
 
 
@@ -237,6 +281,10 @@ def main():
         return cmd_zone(cfg, log)
     if cmd == 'unlock':
         return cmd_unlock(cfg, log)
+    if cmd == 'mute':
+        return cmd_mute(cfg, log, True)
+    if cmd == 'unmute':
+        return cmd_mute(cfg, log, False)
     if cmd == 'tabx':
         return cmd_tabx(cfg, log)
     log.error('未知命令: %s', cmd)

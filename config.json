@@ -13,6 +13,7 @@
   },
   "player": {
     "minimize_during_study": true,
+    "mute_video": true,
     "check_interval": 120,
     "stall_unminimize_after": 3
   },
