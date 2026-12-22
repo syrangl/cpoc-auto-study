@@ -22,6 +22,26 @@ Windows 自动学习辅助工具。纯 Python 实现，通过 **截屏 + OCR 识
 为什么必须管理员：客户端以管理员身份运行，Windows UIPI 会拦截普通权限进程对它的
 输入注入与窗口控制；提权后点击/截屏/最小化才全部有效。
 
+### 依赖包（requirements.txt；run.bat 首跑自动建 .venv 安装）
+
+| 包 | 实测版本（2026-12-22） | 说明 |
+|---|---|---|
+| rapidocr-onnxruntime | 1.4.4 | 直接依赖（约束 >=1.3.0）：OCR 识别 |
+| pycaw | 20260927 | 直接依赖：Windows Core Audio 会话 API（客户端静音） |
+| comtypes | 1.5.0 | pycaw 的 COM 基础（传递） |
+| psutil | 7.2.2 | 静音会话的进程名匹配（传递+pycaw 依赖） |
+| numpy | 2.4.6 | 截屏像素分析/模板匹配（传递） |
+| pillow | 13.0.0 | 截图裁切/保存（传递） |
+| onnxruntime | 1.32.0 | rapidocr 推理后端（传递） |
+| opencv-python / pyclipper / shapely / PyYAML / six | 5.1.0.95 / 1.4.0 / 2.2.0 / 6.0.5 / 1.17.0 | rapidocr 传递依赖 |
+
+- Python 推荐 **3.10–3.12**（实测 3.11.5 + Win11 全功能通过；3.9 为下限但未实测）；
+- requirements.txt 只约束 `rapidocr-onnxruntime>=1.3.0` 与 `pycaw`，其余由 pip 自动
+  解析；某 Python 版本装不上时优先换 3.11；
+- 仅支持 Windows：静音依赖 Core Audio（pycaw）、窗口控制依赖 Win32 API（ctypes 标准库）；
+- 手动安装：`python -m venv .venv && .venv\Scripts\pip install -r requirements.txt`
+  （国内加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`）。
+
 ## 二、快速开始
 
 1. 安装 Python（勾选 Add to PATH）；
