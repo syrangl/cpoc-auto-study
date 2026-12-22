@@ -1025,11 +1025,61 @@ class Bot:
             self.log.warn('关闭专区后未回到学习中心签名，继续以当前截图处理。')
         return self._zone_complete
 
+    # 每日学习超 4 小时「拖动滑块解锁」弹窗的签名（提示语/滑轨文字均可能命中）
+    _UNLOCK_SIGS = ('滑动滑块', '向右滑动', '滑动解锁', '超过4小时', '超过 4 小时')
+
+    def _popup_present(self, items):
+        """播放页中央是否正显示 4 小时学习时长解锁弹窗。"""
+        for it in items:
+            if any(s in it.text for s in self._UNLOCK_SIGS):
+                return True
+        return False
+
+    def _unlock_slider(self, items=None):
+        """每日学习超过 4 小时后，播放页中央弹「请滑动滑块继续学习」弹窗：
+        按住双箭头滑块平滑拖到滑轨最右端松开即解锁播放（2026-12-22 实测）。
+        返回解锁后的最新 OCR items；失败只告警不抛异常（交给人工/下轮重试）。"""
+        if items is None:
+            items = self.capture_items()
+        if not self._popup_present(items):
+            return items
+        r = win.get_window_rect(self.hwnd)
+        for attempt in range(3):
+            handle = None
+            for it in items:
+                if '>>' in it.text or '»' in it.text:
+                    handle = it
+                    break
+            if handle is None:
+                self.log.warn('检测到解锁弹窗但未找到双箭头滑块，无法自动拖拽。')
+                return items
+            hint = None
+            for it in items:
+                if ('解锁' in it.text or '向右滑动' in it.text) \
+                        and abs(it.cy - handle.cy) <= 60 and it.cx > handle.cx:
+                    hint = it
+                    break
+            # 滑轨提示文字位于滑轨中部 => 右端≈2*提示x-滑块x；无提示则固定外扩
+            target = (2 * hint.cx - handle.cx + 150) if hint else handle.cx + 900
+            target += attempt * 200
+            target = min(target, r.left + r.width - 30)
+            self.log.info('拖动解锁滑块: (%d,%d) -> (%d,%d)，第 %d 次。',
+                          handle.cx, handle.cy, target, handle.cy, attempt + 1)
+            win.mouse_drag(handle.cx, handle.cy, target, handle.cy)
+            time.sleep(1.5)
+            items = self.capture_items()
+            if not self._popup_present(items):
+                self.log.info('滑块解锁成功，弹窗已关闭。')
+                return items
+        self.log.warn('拖拽 3 次后弹窗仍在，放弃自动解锁（可能需人工处理）。')
+        return items
+
     def study_player(self):
         """播放页状态机：左下角进度仅对应当前小节；播放到 >=99% 即返回，
         由 study_zone 关闭播放标签、回专区刷新后再找下一个未完成小节。"""
         self.log.info('--- 步骤9: 课程播放页学习当前小节 ---')
         items = self.capture_items()
+        items = self._unlock_slider(items)
         progress = self._read_progress(items)
         self.log.info('当前小节进度: %s', progress)
         playing = self._confirm_playing()
@@ -1051,6 +1101,10 @@ class Bot:
                 self.log.warn('播放等待轮数超过上限，退出播放页状态机。')
                 return
             items = self.capture_items()
+            if self._popup_present(items):
+                # 播放中途跨过 4 小时阈值时弹窗可能再次出现（暂停播放）
+                self.log.info('检测到学习时长解锁弹窗，拖动滑块解锁。')
+                items = self._unlock_slider(items)
             prog = self._read_progress(items)
             cur = self._blue_section(items)
             self.log.info('检查进度: %s -> %s（当前小节: %s）', last_prog, prog, cur)

@@ -441,6 +441,29 @@ def mouse_click(x, y, right=False, middle=False):
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
+def mouse_drag(x1, y1, x2, y2, steps=40, delay=0.02, hold=0.15):
+    """按住左键从 (x1,y1) 平滑拖到 (x2,y2) 再松开（滑块解锁类交互用）。
+    轨迹用 smoothstep 缓动，模拟人手拖动；每步一个 SendInput 移动事件。"""
+    mouse_move(x1, y1)
+    time.sleep(hold)
+    nx, ny = vs().norm(x1, y1)
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.u.mi.dx, inp.u.mi.dy = nx, ny
+    inp.u.mi.dwFlags = MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    time.sleep(hold)
+    for i in range(1, steps + 1):
+        t = i / steps
+        e = t * t * (3 - 2 * t)  # smoothstep：起止慢中段快
+        mouse_move(int(x1 + (x2 - x1) * e), int(y1 + (y2 - y1) * e))
+        time.sleep(delay)
+    time.sleep(hold)
+    nx, ny = vs().norm(x2, y2)
+    inp.u.mi.dx, inp.u.mi.dy = nx, ny
+    inp.u.mi.dwFlags = MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
 def mouse_scroll(x, y, notches):
     """在 (x,y) 处滚轮滚动：notches>0 向上、<0 向下（单位：格）。"""
     mouse_move(x, y)

@@ -140,6 +140,22 @@ def cmd_run(cfg, log):
         return 1
 
 
+def cmd_unlock(cfg, log):
+    """调试：检测当前播放页 4 小时解锁弹窗并执行拖拽解锁，存解锁后截图。"""
+    hwnd = get_hwnd(cfg, log)
+    if not hwnd:
+        return 1
+    bot = Bot(cfg, log, os.path.join(BASE, 'shots'))
+    bot.boot()
+    items = bot.capture_items()
+    log.info('检测到解锁弹窗: %s', bot._popup_present(items))
+    ok_items = bot._unlock_slider(items)
+    log.info('解锁后弹窗仍在: %s', bot._popup_present(ok_items))
+    p = bot.shot('unlock_after')
+    log.info('解锁后截图: %s', p)
+    return 0
+
+
 def cmd_zone(cfg, log):
     """调试：对当前专区页整页滚动扫描，打印全部进度值、学习按钮与完成判定。"""
     log = Log(os.path.join(BASE, 'logs', 'zone_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
@@ -219,6 +235,8 @@ def main():
         return cmd_probe(cfg, log, *(xs + [None] * (2 - len(xs))))
     if cmd == 'zone':
         return cmd_zone(cfg, log)
+    if cmd == 'unlock':
+        return cmd_unlock(cfg, log)
     if cmd == 'tabx':
         return cmd_tabx(cfg, log)
     log.error('未知命令: %s', cmd)
