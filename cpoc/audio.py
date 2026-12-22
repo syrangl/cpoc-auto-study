@@ -11,39 +11,30 @@ UI 不稳定，用户要求不依靠页面按钮。改用 Windows Core Audio 的
 """
 
 
-def _xbrowser_pids():
-    """xBrowser（含多进程渲染子进程，exe 名相同）的 pid 集合。"""
-    import psutil
-    pids = set()
-    for pid in psutil.pids():
-        try:
-            if psutil.Process(pid).name().lower().startswith('xbrowser'):
-                pids.add(pid)
-        except Exception:
-            continue
-    return pids
+# 客户端进程名前缀：主进程 xBrowser.exe + 实际渲染音频的 web 引擎子进程
+# QtWebEngineProcess.exe（2026-12-22 实测：音频会话登记在后者身上）。
+_CLIENT_NAME_PREFIXES = ('xbrowser', 'qtwebengineprocess')
 
 
 def _client_sessions():
-    """xBrowser 进程的全部音频会话；依赖缺失时抛异常由调用方兜底。
-    会话只登记在「正在渲染音频」的进程上，按会话 pid 逐一解析名字匹配。"""
+    """客户端进程的全部音频会话；依赖缺失时抛异常由调用方兜底。
+    会话只登记在「正在渲染音频」的进程上，且只存在于渲染期间；
+    逐个会话按 pid 解析进程名匹配（psutil.pids() 快照可能漏进程，
+    直接按 pid 查询则稳定，2026-12-22 实测）。"""
     from pycaw.pycaw import AudioUtilities
     import psutil
-    pids = _xbrowser_pids()
     out = []
     for s in AudioUtilities.GetAllSessions():
         try:
             pid = int(s.ProcessId)
         except Exception:
             continue
-        if pid in pids:
-            out.append(s)
-            continue
         try:
-            if psutil.Process(pid).name().lower().startswith('xbrowser'):
-                out.append(s)
+            name = psutil.Process(pid).name().lower()
         except Exception:
             continue
+        if name.startswith(_CLIENT_NAME_PREFIXES):
+            out.append(s)
     return out
 
 
