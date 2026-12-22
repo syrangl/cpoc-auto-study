@@ -226,4 +226,7 @@ cpoc_auto/
 
 - 仓库：`git@github.com:syrangl/cpoc-auto-study.git`（main 分支）；
 - 更新：`git pull` 后重新 `run.bat run` 即可（依赖无变化时不用重装）；
+  **注意 run.bat 只在 .venv 不存在时安装依赖**：若 pull 后 requirements.txt 有新增
+  （如 2026-12-22 新增 pycaw），需手动执行
+  `.venv\Scripts\pip install -r requirements.txt` 补装；
 - 排障求助时请附：`logs/run_*.log` 尾部 + 同时间 `shots/` 截图。
