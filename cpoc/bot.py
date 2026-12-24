@@ -147,9 +147,46 @@ class Bot:
     def _taskbar_restore(self):
         return taskbar_restore(self.hwnd, self.log, self.cfg)
 
+    # 客户端自带模态弹窗签名：旧播放标签未关掉又重进播放页时弹
+    # 「当前课程播放小程序正在运行，重新打开…？」（2026-12-24 实测）。
+    # 模态会锁死主窗口：ensure_front 必失败、监督环重启也死在同一处。
+    _DLG_BODY_SIGS = ('播放小程序', '重新打开')
+
+    def _dismiss_client_dialog(self):
+        """置前失败时检测客户端模态弹窗并点「替换」解除。
+        直接截屏（不走 ensure_front：此刻主窗口正被模态锁住）。
+        仅在正文签名与「替换」按钮同时命中、且按钮位于正文下方时点击，
+        避免误点页面其他位置的普通文字。"""
+        try:
+            data, stride, w, h, ox, oy = win.capture_window(self.hwnd)
+            items = vision.ocr((data, stride, w, h))
+        except Exception as e:
+            self.log.warn('弹窗检测截屏失败: %r', e)
+            return False
+        btn = None
+        body = None
+        for it in items:
+            t = it.text.strip()
+            if t == '替换':
+                btn = it
+            if any(s in it.text for s in self._DLG_BODY_SIGS) and \
+                    (body is None or it.cy < body.cy):
+                body = it
+        if btn is None or body is None or btn.cy <= body.cy:
+            return False
+        self.log.warn('检测到客户端模态弹窗（播放运行中，重进播放页确认），点「替换」解除 @ (%d,%d)。',
+                      btn.cx, btn.cy)
+        win.mouse_click(btn.cx, btn.cy)
+        time.sleep(1.5)
+        return True
+
     def capture_items(self, region=None):
         """置前 -> 截屏 -> OCR。置前失败或黑屏自动重试。"""
-        if not self.ensure_front():
+        ok = self.ensure_front()
+        if not ok and self._dismiss_client_dialog():
+            # 模态弹窗已解除：再试一次置前，仍失败才走截图报错路径
+            ok = self.ensure_front()
+        if not ok:
             p = self.shot('front_fail')
             self.log.error('客户端无法置前，截屏内容不可信: %s', p)
             self.handle_error('客户端无法置前（被其他窗口遮挡），请手动将客户端置于前台')
@@ -325,19 +362,39 @@ class Bot:
 
     def _find_tab_x(self, arr, label, thr=600):
         """在标签右侧区域模板匹配叉号 glyphs，返回屏幕坐标或 None。
-        arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）。"""
+        arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）。
+        粗搜步长 4 + 粗优邻域 1px 精修：1080p 的叉号仅 12x12、笔画约 2px，
+        MSE 对齐曲线极尖（偏 1px 即 646 > 阈值 600），只靠粗搜步长必失配
+        （2026-12-24 实测：4K 提取的 32x32 模板在 1080p 全 None；换 14x14
+        模板后精修前仍全 None，精修后精确位 MSE=0）。"""
         t = self._tab_x_template()
         th, tw = t.shape
         ox, oy = self._cap_origin()
         lx, ly = int(label.cx - ox), int(label.cy - oy)
+
+        def mse(y, x):
+            return float(np.mean((arr[y:y + th, x:x + tw] - t) ** 2))
+
         best = None
         bs = 1e18
         for y in range(max(0, ly - 25), min(arr.shape[0] - th, ly + 25), 4):
             for x in range(max(0, lx + 40), min(arr.shape[1] - tw, lx + 700), 4):
-                s = float(np.mean((arr[y:y + th, x:x + tw] - t) ** 2))
+                s = mse(y, x)
                 if s < bs:
                     bs = s
                     best = (x, y)
+        # 1px 局部精修：覆盖粗搜格点与真实最优的最大 2px 错位
+        if best is not None:
+            for dy in range(-4, 5):
+                for dx in range(-4, 5):
+                    y = best[1] + dy
+                    x = best[0] + dx
+                    if 0 <= y and 0 <= x and \
+                            y + th <= arr.shape[0] and x + tw <= arr.shape[1]:
+                        s = mse(y, x)
+                        if s < bs:
+                            bs = s
+                            best = (x, y)
         if best is None or bs > thr:
             return None
         x, y = best
