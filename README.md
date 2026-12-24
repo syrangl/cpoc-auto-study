@@ -110,6 +110,8 @@ run.bat run
 | `timing.page_wait` / `hover_wait` / `max_retries` / `retry_wait` | 导航等待/悬停/重试参数 | `2.0 / 0.9 / 3 / 3` |
 | `player.minimize_during_study` | 播放时最小化客户端（减少打扰、规避遮罩） | `true` |
 | `player.check_interval` | 最小化后检查进度的间隔（秒） | `120` |
+| `player.fast_progress_threshold` | 进度达到该值（%）后缩短检查间隔 | `90` |
+| `player.fast_check_interval` | 接近完成时的检查间隔（秒，须小于 check_interval） | `30` |
 | `player.stall_unminimize_after` | 进度连续 N 次不变则不再最小化 | `3` |
 | `player.restore_timeout` | 最小化唤醒后恢复窗口失败的重试总时长（秒）；期间视频照常播 | `180` |
 | `player.restore_retry_wait` | 恢复重试间隔（秒） | `10` |
@@ -187,7 +189,10 @@ run.bat run
 5. 客户端改版（菜单/按钮文字变化）需要同步改 `cpoc/bot.py` 顶部的 `TAB_*` 常量与页面签名；
 6. 「已完成小节名」兜底跳过依赖播放页蓝字小节名，与专区行标题不保证一致；
    主判定始终靠专区进度值，名称匹配只是 OCR 漏读时的二保险；
-7. 不要同时开多个 `run` 实例（会互相抢客户端焦点）。
+7. 不要同时开多个 `run` 实例（会互相抢客户端焦点）；
+8. `done_courses.json` 按「培训班+课程名」缓存专区整页扫描实测全 100% 的课程
+   （学习中心列状态与服务器进度不一致时免去每次点进专区复核的数分钟开销）；
+   需要强制全部课程重新验证时删除该文件即可。
 
 ## 十、故障排查速查
 
@@ -209,6 +214,7 @@ cpoc_auto/
 ├─ run.bat              # 启动器：UAC 自提权 + venv 引导 + run 监督环（保持纯 ASCII+CRLF）
 ├─ main.py              # 入口与命令分发（selftest/shot/ocr/probe/zone/tabx/run）
 ├─ config.json          # 配置（见第五节）
+├─ done_courses.json    # 已完成课程持久缓存（运行时生成，不入库）
 ├─ requirements.txt     # 依赖（rapidocr-onnxruntime 等）
 ├─ cpoc/
 │  ├─ bot.py            # 学习状态机（导航/判定/播放循环/关标签重进）

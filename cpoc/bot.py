@@ -15,6 +15,7 @@
 import os
 import re
 import time
+import json
 
 import numpy as np
 
@@ -72,6 +73,7 @@ class Bot:
         self.hwnd = None
         self._shot_i = 0
         self._done_courses = set()   # 已完成课程名，跳过防止死循环
+        self._done_cache = {}        # 已完成课程持久缓存（班名->{课程名:完成时间}），见 _load_done_cache
         self._pending_course = ''    # 当前正在学习的课程名
         self._zone_complete = False  # 最近一次专区循环是否以课程完成结束
         self._zone_depth = 0         # 同一课程内“回专区->继续下一节”重入计数（防死循环）
@@ -86,6 +88,7 @@ class Bot:
                                     self.cfg['window'].get('class_prefix', 'Qt'))
         if not self.hwnd:
             raise BotError('找不到中邮网院客户端窗口，请先打开客户端并登录。')
+        self._load_done_cache()
         if not win.is_elevated():
             self.log.warn('当前进程非管理员权限，窗口控制可能被系统拦截（UIPI）。'
                           '请用 run.bat（自动提权）启动。')
@@ -365,8 +368,12 @@ class Bot:
 
     def close_tab(self, tab_text, attempts=3):
         """关闭指定标签页：模板匹配标签右侧的叉号并点击（该客户端唯一有效的关标签方式）。
-        避免多次进出专区后遗留无用标签。标签不存在时直接返回 True。"""
-        for _ in range(attempts + 1):
+        避免多次进出专区后遗留无用标签。标签不存在时直接返回 True。
+        每次点击后立即复核：已关闭则直接返回；未关闭则重新悬停重配叉号，
+        同坐标重复点击无效时施加小幅偏移再试（2026-12-24 实测：曾出现同坐标
+        连点两次——首次点击未生效或标签栏未重绘，旧逻辑要到循环末尾才复核）。"""
+        last_pos = None
+        for attempt in range(attempts + 1):
             self.ensure_front()
             items = self.capture_items()
             hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
@@ -383,10 +390,20 @@ class Bot:
             if pos is None:
                 self.log.warn('未识别到标签 %r 的叉号。', tab_text)
                 return False
+            if last_pos is not None and pos == last_pos:
+                # 与上次点击同坐标且标签仍在：叉号区域小，模板居中误差可能落空，
+                # 小幅偏移重试（仅重复失败时偏移，不影响正常首次点击路径）
+                pos = (pos[0] + 4, pos[1] + (2 if attempt % 2 else -2))
+                self.log.info('叉号坐标与上次点击相同，偏移至 (%d,%d) 重试。', pos[0], pos[1])
+            last_pos = pos
             self.log.info('点击标签 %r 的叉号 @ (%d,%d) score=%.0f。',
                           tab_text, pos[0], pos[1], getattr(self, '_x_score', -1))
             win.mouse_click(pos[0], pos[1])
             time.sleep(1.2)
+            # 点击后立即复核：已关闭直接返回，不再空耗一轮重试
+            if not self._tab_present(tab_text):
+                self.log.info('叉号已关闭标签 %r。', tab_text)
+                return True
         if self._tab_present(tab_text):
             self.log.warn('点击叉号后标签 %r 仍未关闭。', tab_text)
             return False
@@ -570,6 +587,63 @@ class Bot:
         win.mouse_move(r.left + r.width // 2, r.top + int(r.height * 0.6))
         time.sleep(0.3)
 
+    # ---------- 已完成课程持久缓存 ----------
+
+    def _cache_path(self):
+        """缓存文件路径：项目根目录 done_courses.json（与 select.txt 同目录）。"""
+        return os.path.join(os.path.dirname(self.shots), 'done_courses.json')
+
+    def _load_done_cache(self):
+        """加载本地已完成课程缓存（班名->{课程名:完成时间}）。
+        学习中心列状态与服务器进度可能长期不一致（列显示未完成、专区实测全 100%），
+        每次运行都点进专区复核一遍要多花数分钟；此类课程记入本地缓存，
+        后续运行直接跳过。删除 done_courses.json 可强制全部重新验证。"""
+        self._done_cache = {}
+        p = self._cache_path()
+        if not os.path.exists(p):
+            return
+        try:
+            with open(p, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self._done_cache = {str(k): (v if isinstance(v, dict) else {})
+                                    for k, v in data.items()}
+            self.log.info('已加载已完成课程缓存：%d 个班、共 %d 门课。',
+                          len(self._done_cache),
+                          sum(len(v) for v in self._done_cache.values()))
+        except Exception as e:
+            self.log.warn('读取已完成课程缓存失败（忽略）：%r', e)
+            self._done_cache = {}
+
+    def _cache_mark_done(self, class_name, course_name):
+        """把课程记入本地缓存并立即写盘（进程中断/控制台被关也不丢）。"""
+        if not class_name or not course_name:
+            return
+        try:
+            entry = self._done_cache.setdefault(class_name, {})
+            if course_name in entry:
+                return
+            entry[course_name] = time.strftime('%Y-%m-%d %H:%M:%S')
+            tmp = self._cache_path() + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self._done_cache, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._cache_path())
+            self.log.info('课程缓存已记录：%r / %r（done_courses.json）。',
+                          class_name, course_name)
+        except Exception as e:
+            self.log.warn('写入已完成课程缓存失败（忽略）：%r', e)
+
+    def _cache_is_done(self, texts):
+        """当前行文本是否命中本地缓存中当前培训班的已完成课程
+        （子串匹配，与 _done_courses 的行判定同语义）。"""
+        cls = (self._target_class or '').strip()
+        if not cls:
+            return False
+        for course in self._done_cache.get(cls, {}):
+            if course and course in texts:
+                return True
+        return False
+
     def study_classes(self):
         """学习中心主循环：逐课程探测专区进度（学习中心时间列不可靠），学未完成的。"""
         for _round in range(60):  # 轮次上限兜底，防死循环
@@ -628,6 +702,7 @@ class Bot:
             if allp and all(p >= 99 for p in allp):
                 self.log.info('课程《%s》所有小节均 100%%，已完成，跳过。', name)
                 self._done_courses.add(name)
+                self._cache_mark_done(self._target_class, name)
                 self.close_tab(TAB_ZONE)
                 self.back_to_course_list()
                 time.sleep(1.5)
@@ -639,6 +714,7 @@ class Bot:
             if completed and name:
                 self._done_courses.add(name)
                 self.log.info('课程《%s》学习完成，加入跳过集合。', name)
+                self._cache_mark_done(self._target_class, name)
             if not self.cfg.get('study', {}).get('auto_next_class', False):
                 break
         else:
@@ -674,6 +750,9 @@ class Bot:
                 continue
             name = max((it.text for it in row), key=len, default='')
             if name and any(dn and dn in texts for dn in self._done_courses):
+                continue
+            if self._cache_is_done(texts):
+                self.log.info('课程《%s》已在本地完成缓存（此前专区验证全 100%%），跳过。', name)
                 continue
             # 行内学习链接是独立短文本“学习”；页脚整句含“学习”子串不算
             btns = [it for it in row if it.text.strip() == '学习']
@@ -1087,6 +1166,12 @@ class Bot:
             self.log.warn('未能确认视频正在播放，将保持窗口可见。')
         minimize = self.cfg.get('player', {}).get('minimize_during_study', True) and playing
         interval = self.cfg.get('player', {}).get('check_interval', 120)
+        # 自适应轮询：进度达到 fast_progress_threshold（默认 90%）后把检查间隔
+        # 缩短为 fast_check_interval（默认 30s），快速捕获 100% 进入下一小节，
+        # 避免每小节末尾空等 1-2 分钟（停顿计数按检查次数计，间隔缩短后
+        # stall_unminimize_after 触发更早，属保守方向，不影响播放连续性）
+        fast_threshold = float(self.cfg.get('player', {}).get('fast_progress_threshold', 90))
+        fast_interval = int(self.cfg.get('player', {}).get('fast_check_interval', 30))
         stall_limit = self.cfg.get('player', {}).get('stall_unminimize_after', 3)
         restore_timeout = int(self.cfg.get('player', {}).get('restore_timeout', 180))
         if progress is not None and progress >= 99:
@@ -1133,13 +1218,16 @@ class Bot:
             if self._all_chapters_done(items):
                 self.log.info('章节目录显示全部完成。')
                 return
+            cur_interval = interval
+            if prog is not None and prog >= fast_threshold and 0 < fast_interval < interval:
+                cur_interval = fast_interval
             if minimize:
-                self.log.info('最小化客户端，等待 %ds 后检查进度...', interval)
+                self.log.info('最小化客户端，等待 %ds 后检查进度...', cur_interval)
                 if not win.minimize_verified(self.hwnd, self.log):
                     self.log.warn('无法最小化客户端（被拦截），保持窗口可见继续。')
                     minimize = False
                     continue
-                time.sleep(interval)
+                time.sleep(cur_interval)
                 # 恢复失败多为前台锁（用户正在操作其他窗口），属暂时状态：
                 # 最小化期间视频照常播放、学习时长照记，重试一段时间再放弃，
                 # 避免一次短暂干扰就中断整轮流程（监督环重启会丢失导航节奏）。
@@ -1148,7 +1236,7 @@ class Bot:
                     self.handle_error('恢复窗口失败')
                     return
             else:
-                time.sleep(min(interval, 30))
+                time.sleep(min(cur_interval, 30))
 
     def _restore_with_retry(self, timeout):
         """最小化等待后恢复窗口：前台锁导致的失败是暂时状态，按固定间隔重试直到超时。"""
