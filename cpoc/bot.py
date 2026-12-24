@@ -411,6 +411,41 @@ class Bot:
         self._x_score = bs
         return (ox + x + tw // 2, oy + y + th // 2)
 
+    def _find_tab_x_pixel(self, arr, tab, ox, oy, back=90):
+        """像素字形兜底：标签文字右侧带内找与背景中位数偏差明显的字形块
+        （叉号）。不依赖模板样式与 OCR 颜色对比——激活标签的叉号常为
+        深底白字，模板与 OCR 皆失配（2026-12-24 实测播放标签激活态
+        四次重试全失配、标签堆积）。"""
+        try:
+            x0 = int(tab.x1 - ox) + 2
+            y0 = int(tab.cy - oy) - 14
+            if x0 < 0 or y0 < 0 or y0 + 28 > arr.shape[0]:
+                return None
+            reg = arr[y0:y0 + 28, x0:x0 + back]
+            if reg.size == 0:
+                return None
+            med = float(np.median(reg))
+            mask = np.abs(reg - med) > 45
+            colsum = mask.sum(axis=0)
+            cols = np.where(colsum >= 5)[0]
+            if cols.size == 0:
+                return None
+            start = int(cols[0])
+            end = start
+            for c in cols[1:]:
+                if int(c) - end <= 2:
+                    end = int(c)
+                else:
+                    break
+            width = end - start + 1
+            if width < 5 or width > 30:
+                return None
+            rows = np.where(mask[:, start:end + 1].sum(axis=1) >= 2)[0]
+            cy = oy + y0 + int(rows.mean()) if rows.size else int(tab.cy)
+            return (ox + x0 + (start + end) // 2, cy)
+        except Exception:
+            return None
+
     def _tab_x_debug(self, label):
         """调试：悬停标签后匹配叉号，日志打印最佳分数/位置，并裁标签栏图存盘。"""
         win.mouse_move(label.cx, label.cy)
@@ -468,6 +503,7 @@ class Bot:
                       if it.text.strip() in ('X', 'x', '×')
                       and abs(it.cy - tab.cy) <= 20
                       and tab.cx + 20 < it.cx < tab.cx + 400]
+                fb = None
                 if not xr:
                     # 粘连字形兜底：OCR 可能把叉号与相邻标签文字连读成一个
                     # item（如 '×学习中心'），取叉号一侧边缘作点击点
@@ -477,18 +513,25 @@ class Bot:
                             continue
                         if t[0] in 'Xx×' and t[1:].replace(' ', '')[:4] in tab_text:
                             pos = (it.x0 + 6, it.cy)
+                            fb = '粘连字形'
                             break
                         if t[-1] in 'Xx×' and t[:-1].replace(' ', '')[:4] in tab_text:
                             pos = (it.x1 - 6, it.cy)
+                            fb = '粘连字形'
                             break
+                    if pos is None:
+                        # 像素字形兜底：激活态叉号深底白字，模板/OCR 皆失配
+                        px = self._find_tab_x_pixel(arr, tab, ox, oy)
+                        if px is not None:
+                            pos = px
+                            fb = '像素字形'
                 if xr:
                     pos = (min(xr, key=lambda t: t.cx).cx,
                            min(xr, key=lambda t: t.cx).cy)
-                    self.log.info('叉号模板未命中，OCR 兜底定位 %r 叉号 @ (%d,%d)。',
-                                  tab_text, pos[0], pos[1])
-                elif pos is not None:
-                    self.log.info('叉号模板未命中，粘连字形兜底定位 %r 叉号 @ (%d,%d)。',
-                                  tab_text, pos[0], pos[1])
+                    fb = 'OCR'
+                if fb:
+                    self.log.info('叉号模板未命中，%s兜底定位 %r 叉号 @ (%d,%d)。',
+                                  fb, tab_text, pos[0], pos[1])
                 elif attempt < attempts:
                     self.log.warn('未识别到标签 %r 的叉号，重试（%d/%d）...',
                                   tab_text, attempt + 1, attempts)
@@ -1225,6 +1268,11 @@ class Bot:
             self.log.warn('专区仍见未完成内容（进度值 %d 个，学习按钮 %d 个），回课程列表继续。',
                           len(allp), len(left))
         self._zone_complete = True
+        # 兜底清理：小节边界处播放标签关闭失败（激活态叉号失配）时会残留，
+        # 课程级收尾再扫一次，避免播放标签长期堆积（2026-12-24 用户反馈）
+        if vision.find_text(self._tabs_items(self.capture_items()), TAB_PLAYER):
+            self.log.info('兜底清理残留播放标签。')
+            self.close_tab(TAB_PLAYER, attempts=2)
         self.close_tab(TAB_ZONE)
         self.back_to_course_list()
         time.sleep(1.5)
