@@ -109,9 +109,9 @@ run.bat run
 | `window.class_prefix` | 窗口类名前缀（Qt） | `"Qt"` |
 | `timing.page_wait` / `hover_wait` / `max_retries` / `retry_wait` | 导航等待/悬停/重试参数 | `2.0 / 0.9 / 3 / 3` |
 | `player.minimize_during_study` | 播放时最小化客户端（减少打扰、规避遮罩） | `true` |
-| `player.check_interval` | 最小化后检查进度的间隔（秒） | `120` |
+| `player.check_interval` | 最小化后检查进度的间隔（秒） | `90` |
 | `player.fast_progress_threshold` | 进度达到该值（%）后缩短检查间隔 | `90` |
-| `player.fast_check_interval` | 接近完成时的检查间隔（秒，须小于 check_interval） | `30` |
+| `player.fast_check_interval` | 接近完成时的检查间隔（秒，须小于 check_interval） | `20` |
 | `player.stall_unminimize_after` | 进度连续 N 次不变则不再最小化 | `3` |
 | `player.restore_timeout` | 最小化唤醒后恢复窗口失败的重试总时长（秒）；期间视频照常播 | `180` |
 | `player.restore_retry_wait` | 恢复重试间隔（秒） | `10` |
@@ -170,6 +170,10 @@ run.bat run
   （字形仅 12×12、笔画约 2px）。换分辨率/DPI 后匹配必失败（MSE 对齐曲线极尖：
   偏 1px 即 646 > 阈值 600），需重提（`run.bat tabx` 定位后按 1px 裁切替换）；
   匹配含粗搜步长 4 后的 1px 局部精修（2026-12-24 实测）；
+- **轮询与等待提速（2026-12-24）**：播放检查间隔 90s、≥90% 后 20s；
+  `wait_signature` 轮询 1.5s、专区渲染等待 0.8s；单次「置前+截屏+OCR」或
+  `ensure_front` 单尝试超过 15s 会记 WARN——「卡几分钟无反应」多数是
+  最小化等待（视频实时播，属正常）或前台锁下的恢复重试，日志可见即非故障；
 - **模态弹窗会锁死主窗口**：旧播放标签未关掉又重进播放页时客户端弹「当前课程
   播放小程序正在运行，重新打开…？[替换/取消]」——模态在时置前必失败、监督环
   重启也死在同一处（2026-12-24 实测死循环）。bot 检测到该签名（正文含

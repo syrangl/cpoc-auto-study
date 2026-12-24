@@ -182,6 +182,7 @@ class Bot:
 
     def capture_items(self, region=None):
         """置前 -> 截屏 -> OCR。置前失败或黑屏自动重试。"""
+        t0 = time.time()
         ok = self.ensure_front()
         if not ok and self._dismiss_client_dialog():
             # 模态弹窗已解除：再试一次置前，仍失败才走截图报错路径
@@ -206,7 +207,13 @@ class Bot:
         # 过滤标题栏文字（形如“X-中邮网院学习客户端”）：它不是页面内容，
         # 且会残留过期页面名，混入点击/悬停目标会造成误点。
         items = [it for it in items if '学习客户端' not in it.text]
-        return self._shift(items, ox, oy)
+        out = self._shift(items, ox, oy)
+        # 耗时可见性：单次「置前+截屏+OCR」超过 15s 记一条 WARN，
+        # 便于把「卡几分钟无反应」定位到具体环节（2026-12-24 排障需求）
+        dt = time.time() - t0
+        if dt > 15:
+            self.log.warn('单次置前+截屏+OCR 耗时 %.0fs，本轮识别偏慢。', dt)
+        return out
 
     # ---------- 交互 ----------
 
@@ -233,7 +240,7 @@ class Bot:
         win.mouse_move(hits[0].cx, hits[0].cy)
         return True
 
-    def wait_signature(self, sigs, timeout=20, interval=2.5):
+    def wait_signature(self, sigs, timeout=20, interval=1.5):
         """轮询直到截图中出现任一签名文本/标签页。返回 items。"""
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -316,7 +323,7 @@ class Bot:
             if (any(it.text.strip() == '学习' for it in its)
                     or any(re.search(r'\d+(?:\.\d+)?\s*%', it.text) for it in its)):
                 return True
-            time.sleep(1.5)
+            time.sleep(0.8)
         return True  # 超时也继续：_click_first_unfinished 自带逐屏重试
 
     def _find_course_row(self, items, name):
@@ -1339,7 +1346,12 @@ class Bot:
         attempt = 0
         while True:
             attempt += 1
-            if self.ensure_front():
+            ta = time.time()
+            ok = self.ensure_front()
+            dt = time.time() - ta
+            if dt > 15:
+                self.log.warn('ensure_front 单次尝试耗时 %.0fs。', dt)
+            if ok:
                 if attempt > 1:
                     self.log.info('客户端窗口恢复成功（第 %d 次重试）。', attempt - 1)
                 return True

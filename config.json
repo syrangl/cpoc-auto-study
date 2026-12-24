@@ -14,7 +14,9 @@
   "player": {
     "minimize_during_study": true,
     "mute_video": true,
-    "check_interval": 120,
+    "check_interval": 90,
+    "fast_progress_threshold": 90,
+    "fast_check_interval": 20,
     "stall_unminimize_after": 3
   },
   "study": {
