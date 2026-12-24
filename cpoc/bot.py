@@ -445,8 +445,22 @@ class Bot:
             arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
             pos = self._find_tab_x(arr, tab)
             if pos is None:
-                self.log.warn('未识别到标签 %r 的叉号。', tab_text)
-                return False
+                # 模板兜底：非激活标签的叉号样式与模板（激活态提取）可能不一致，
+                # 但客户端 OCR 会把标签叉号稳定读成文本 'X'/'×'（2026-12-24
+                # 实测：非激活标签叉号 OCR 命中）。限定标签带内、标签右侧区域，
+                # 避免误点页面正文的相似字符。
+                xr = [it for it in items
+                      if it.text.strip() in ('X', 'x', '×')
+                      and abs(it.cy - tab.cy) <= 20
+                      and tab.cx + 20 < it.cx < tab.cx + 400]
+                if xr:
+                    pos = (min(xr, key=lambda t: t.cx).cx,
+                           min(xr, key=lambda t: t.cx).cy)
+                    self.log.info('叉号模板未命中，OCR 兜底定位 %r 叉号 @ (%d,%d)。',
+                                  tab_text, pos[0], pos[1])
+                else:
+                    self.log.warn('未识别到标签 %r 的叉号。', tab_text)
+                    return False
             if last_pos is not None and pos == last_pos:
                 # 与上次点击同坐标且标签仍在：叉号区域小，模板居中误差可能落空，
                 # 小幅偏移重试（仅重复失败时偏移，不影响正常首次点击路径）
@@ -853,6 +867,8 @@ class Bot:
         - 已在目标班课程列表 -> 直接通过。成功返回 True。"""
         name = self._target_class
         t0 = time.time()
+        miss = 0          # 连续「未找到目标班」计数
+        nav_tried = False  # 是否已尝试过导航链自愈（每轮只试一次，防死循环）
         while time.time() - t0 < 90:
             if not items:
                 items = self.capture_items()
@@ -872,7 +888,18 @@ class Bot:
                     return True
                 self.log.warn('点击后未进入目标培训班课程列表，重试。')
             else:
-                self.log.warn('当前页未找到目标培训班 %r，重新截屏。', name)
+                miss += 1
+                self.log.warn('当前页未找到目标培训班 %r，重新截屏（%d）。', name, miss)
+                if miss >= 3 and not nav_tried:
+                    # 当前页既非培训班列表也非课程列表（如学习中心页）：
+                    # 走启动同款导航链回分院页重选班，避免原地死循环
+                    # （2026-12-24 实测：专区标签关不掉时会卡在此处）
+                    nav_tried = True
+                    self.log.info('导航链自愈：回分院页重选培训班 %r。', name)
+                    self.step_to_branch()
+                    self.step_to_train_page()
+                    items = self.capture_items()
+                    continue
             time.sleep(2)
             items = self.capture_items()
         self.handle_error('无法进入目标培训班 %r 的课程列表' % (name,))
