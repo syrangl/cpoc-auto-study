@@ -1368,6 +1368,13 @@ class Bot:
                 self.log.info('检测到学习时长解锁弹窗，拖动滑块解锁。')
                 items = self._unlock_slider(items)
             prog = self._read_progress(items)
+            if prog is not None and last_prog is not None and prog < last_prog - 3:
+                # OCR 数字误读（9→6 等）：同小节进度单调不减，回落即误读
+                fixed = self._fix_progress_drop(prog, last_prog)
+                if fixed is not None and fixed != prog:
+                    self.log.warn('进度 %s 疑似 OCR 误读（前值 %s），校正为 %s。',
+                                  prog, last_prog, fixed)
+                    prog = fixed
             cur = self._blue_section(items)
             self.log.info('检查进度: %s -> %s（当前小节: %s）', last_prog, prog, cur)
             first = first_read
@@ -1651,6 +1658,29 @@ class Bot:
         r = win.get_window_rect(self.hwnd)
         return [it for it in items
                 if it.cy < r.height * 0.16 and '学习客户端' not in it.text]
+
+    @staticmethod
+    def _fix_progress_drop(prog, last_prog):
+        """OCR 数字误读校正：同小节进度单调不减，「回落」几乎必为数字
+        误读（2026-12-24 实测 9→6：97→66、100→69，且误读态会连续多轮
+        复读 66 导致卡等）。枚举整数部分 6↔9 翻转变体，取不低于
+        (last_prog-3) 且不超过 100 的最大者；无可校正变体返回 None。"""
+        lo = last_prog - 3
+        s = '%g' % prog
+        txt = s.split('.')
+        base = txt[0]
+        cands = set()
+        for mask in range(1 << len(base)):
+            t2 = ''.join(
+                ('9' if ch == '6' else '6' if ch == '9' else ch)
+                if (mask >> i & 1) else ch
+                for i, ch in enumerate(base))
+            cands.add(float(t2 + ('.' + txt[1] if len(txt) > 1 else '')))
+        best = None
+        for v in cands:
+            if lo <= v <= 100 and v >= prog and (best is None or v > best):
+                best = v
+        return best
 
     def _read_progress(self, items):
         for it in items:
