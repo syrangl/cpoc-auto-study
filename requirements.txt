@@ -1,1 +1,2 @@
-rapidocr-onnxruntime>=1.3.0pycaw
+rapidocr-onnxruntime>=1.3.0
+pycaw
