@@ -242,9 +242,12 @@ class Bot:
 
     def wait_signature(self, sigs, timeout=20, interval=1.5):
         """轮询直到截图中出现任一签名文本/标签页。返回 items。"""
+        # 纯标签签名（tab:）只需标签栏区域，区域 OCR 快一个量级
+        band = (0, 40, 2200, 140) if sigs and all(
+            s.startswith('tab:') for s in sigs) else None
         t0 = time.time()
         while time.time() - t0 < timeout:
-            items = self.capture_items()
+            items = self.capture_items(region=band)
             self._last_items = items
             if self._match_sigs(items, sigs):
                 return items
@@ -438,8 +441,13 @@ class Bot:
         连点两次——首次点击未生效或标签栏未重绘，旧逻辑要到循环末尾才复核）。"""
         last_pos = None
         for attempt in range(attempts + 1):
+            if attempt:
+                # 标签栏关闭动画/重绘缓冲：紧邻关标签后的首次匹配易因
+                # 栏体未重绘而失配（2026-12-24 实测专区标签故态）
+                time.sleep(1.2)
             self.ensure_front()
-            items = self.capture_items()
+            # 标签栏区域 OCR：顶部标签带约占整页 6% 面积，识别快一个量级
+            items = self.capture_items(region=(0, 40, 2200, 140))
             hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
             if not hits:
                 self.log.info('标签 %r 已关闭/不存在。', tab_text)
@@ -450,7 +458,7 @@ class Bot:
             time.sleep(0.6)
             data, stride, w, h, ox, oy = self._cap()
             arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
-            pos = self._find_tab_x(arr, tab)
+            pos = self._find_tab_x(arr, tab, thr=600 if attempt == 0 else 900)
             if pos is None:
                 # 模板兜底：非激活标签的叉号样式与模板（激活态提取）可能不一致，
                 # 但客户端 OCR 会把标签叉号稳定读成文本 'X'/'×'（2026-12-24
@@ -460,11 +468,31 @@ class Bot:
                       if it.text.strip() in ('X', 'x', '×')
                       and abs(it.cy - tab.cy) <= 20
                       and tab.cx + 20 < it.cx < tab.cx + 400]
+                if not xr:
+                    # 粘连字形兜底：OCR 可能把叉号与相邻标签文字连读成一个
+                    # item（如 '×学习中心'），取叉号一侧边缘作点击点
+                    for it in items:
+                        t = it.text.strip()
+                        if abs(it.cy - tab.cy) > 20 or len(t) < 2:
+                            continue
+                        if t[0] in 'Xx×' and t[1:].replace(' ', '')[:4] in tab_text:
+                            pos = (it.x0 + 6, it.cy)
+                            break
+                        if t[-1] in 'Xx×' and t[:-1].replace(' ', '')[:4] in tab_text:
+                            pos = (it.x1 - 6, it.cy)
+                            break
                 if xr:
                     pos = (min(xr, key=lambda t: t.cx).cx,
                            min(xr, key=lambda t: t.cx).cy)
                     self.log.info('叉号模板未命中，OCR 兜底定位 %r 叉号 @ (%d,%d)。',
                                   tab_text, pos[0], pos[1])
+                elif pos is not None:
+                    self.log.info('叉号模板未命中，粘连字形兜底定位 %r 叉号 @ (%d,%d)。',
+                                  tab_text, pos[0], pos[1])
+                elif attempt < attempts:
+                    self.log.warn('未识别到标签 %r 的叉号，重试（%d/%d）...',
+                                  tab_text, attempt + 1, attempts)
+                    continue
                 else:
                     self.log.warn('未识别到标签 %r 的叉号。', tab_text)
                     return False
