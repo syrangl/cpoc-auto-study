@@ -832,10 +832,17 @@ class Bot:
         return None
 
     def _on_course_list(self, items):
-        """课程列表页（xxzx.jsp）判定：同时含“课程列表”标题与表头“学习是否”。
-        培训班列表页不含“课程列表”，据此区分两级页面。"""
-        return bool(vision.find_text(items, '课程列表')) and \
-            bool(vision.find_text(items, '学习是否'))
+        """课程列表页（xxzx.jsp）判定：“课程列表”标题 + 表头特征。
+        培训班列表页不含“课程列表”，据此区分两级页面。
+        表头特征放宽为「学习是否」或「学习时长+课程时长」任一组合：1080p 下
+        “学习是否完成”表头单元格偶发 OCR 漏读（2026-12-24 实测第 2 页漏读，
+        致 _on_course_list 误判不在课程列表、翻页后触发死循环自愈）。"""
+        if not vision.find_text(items, '课程列表'):
+            return False
+        if vision.find_text(items, '学习是否'):
+            return True
+        return bool(vision.find_text(items, '学习时长')) and \
+            bool(vision.find_text(items, '课程时长'))
 
     def _select_training_class(self, items, name):
         """培训班列表页：定位培训班行并点击其行按钮。
@@ -869,7 +876,9 @@ class Bot:
         t0 = time.time()
         miss = 0          # 连续「未找到目标班」计数
         nav_tried = False  # 是否已尝试过导航链自愈（每轮只试一次，防死循环）
-        while time.time() - t0 < 90:
+        # 窗口 120s：导航自愈链（分院页+专业培训页）自身约需 75-95s，
+        # 90s 会在选班阶段到期误报（2026-12-24 实测）
+        while time.time() - t0 < 120:
             if not items:
                 items = self.capture_items()
             if self._on_course_list(items):
@@ -898,6 +907,7 @@ class Bot:
                     self.log.info('导航链自愈：回分院页重选培训班 %r。', name)
                     self.step_to_branch()
                     self.step_to_train_page()
+                    t0 = time.time()  # 自愈链耗时不计入选班窗口，重新计时
                     items = self.capture_items()
                     continue
             time.sleep(2)
