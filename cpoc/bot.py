@@ -433,7 +433,9 @@ class Bot:
             start = int(cols[0])
             end = start
             for c in cols[1:]:
-                if int(c) - end <= 2:
+                # 叉号两斜划中间空列 gap 可达 3-4（2026-12-24 实测列投影
+                # 108-111/114-117 两段），容差 ≤2 会把叉号截成 width=4 丢弃
+                if int(c) - end <= 5:
                     end = int(c)
                 else:
                     break
@@ -525,14 +527,7 @@ class Bot:
                         if px is not None:
                             pos = px
                             fb = '像素字形'
-                    if pos is None:
-                        # 末路兜底：放宽阈值取模板最佳位。宽激活标签的叉号
-                        # 距文字尾可达 100px+（2026-12-24 裁图实测 116px），
-                        # 瞬时态失配时宁可一点：失配点击最坏只是激活标签
-                        loose = self._find_tab_x(arr, tab, thr=1e9)
-                        if loose and tab.cx + 20 < loose[0] < tab.cx + 400:
-                            pos = loose
-                            fb = '放宽模板'
+
                 if xr:
                     pos = (min(xr, key=lambda t: t.cx).cx,
                            min(xr, key=lambda t: t.cx).cy)
