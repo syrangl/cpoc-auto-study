@@ -411,7 +411,7 @@ class Bot:
         self._x_score = bs
         return (ox + x + tw // 2, oy + y + th // 2)
 
-    def _find_tab_x_pixel(self, arr, tab, ox, oy, back=90):
+    def _find_tab_x_pixel(self, arr, tab, ox, oy, back=260):
         """像素字形兜底：标签文字右侧带内找与背景中位数偏差明显的字形块
         （叉号）。不依赖模板样式与 OCR 颜色对比——激活标签的叉号常为
         深底白字，模板与 OCR 皆失配（2026-12-24 实测播放标签激活态
@@ -525,6 +525,14 @@ class Bot:
                         if px is not None:
                             pos = px
                             fb = '像素字形'
+                    if pos is None:
+                        # 末路兜底：放宽阈值取模板最佳位。宽激活标签的叉号
+                        # 距文字尾可达 100px+（2026-12-24 裁图实测 116px），
+                        # 瞬时态失配时宁可一点：失配点击最坏只是激活标签
+                        loose = self._find_tab_x(arr, tab, thr=1e9)
+                        if loose and tab.cx + 20 < loose[0] < tab.cx + 400:
+                            pos = loose
+                            fb = '放宽模板'
                 if xr:
                     pos = (min(xr, key=lambda t: t.cx).cx,
                            min(xr, key=lambda t: t.cx).cy)
