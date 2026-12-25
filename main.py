@@ -2,8 +2,8 @@
 """中邮网院自学习工具 入口。
 
 用法:
+  python main.py [run [培训班名]]  默认运行自动学习流程（可选指定培训班）
   python main.py selftest          诊断：窗口/权限/截屏/OCR
-  python main.py run [培训班名]    运行自动学习流程（可选指定培训班）
   python main.py shot [tag]        截一张客户端截图用于观察
   python main.py ocr               对当前截屏做 OCR 并打印文本（调试选择器）
 """
@@ -116,7 +116,6 @@ def cmd_probe(cfg, log, x=None, y=None):
 
 
 def cmd_run(cfg, log):
-    log = Log(os.path.join(BASE, 'logs', 'run_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
     # C 级崩溃（segfault 等）也写入日志，便于排查静默死亡
     try:
         import faulthandler
@@ -258,12 +257,12 @@ def cmd_selftest_ops(cfg, log):
 
 def main():
     cfg = load_cfg()
-    cmd = sys.argv[1] if len(sys.argv) > 1 else 'selftest'
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'run'
     if cmd == 'run':
         if len(sys.argv) > 2:
             # 命令行指定培训班名（覆盖 config study.target_class）
             cfg.setdefault('study', {})['target_class'] = sys.argv[2]
-        log = Log()
+        log = Log(os.path.join(BASE, 'logs', 'run_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
         return cmd_run(cfg, log)
     log = Log()
     if cmd == 'selftest':

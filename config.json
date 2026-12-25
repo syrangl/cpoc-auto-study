@@ -17,11 +17,12 @@
     "check_interval": 90,
     "fast_progress_threshold": 90,
     "fast_check_interval": 20,
-    "stall_unminimize_after": 3
+    "stall_unminimize_after": 3,
+    "restore_timeout": 180,
+    "restore_retry_wait": 10
   },
   "study": {
-    "auto_next_class": true,
-    "class_name_filter": "",
+    "auto_next_class": false,
     "target_class": "代理营业机构制度培训专区"
   },
   "pause_on_error": false,

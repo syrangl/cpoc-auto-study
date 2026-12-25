@@ -247,10 +247,8 @@ class Table:
         for name in header_names:
             hits = find_text(items, name)
             if hits:
-                h = max(hits, key=lambda t: t.cy if headers.get(name) is None else 0)
                 # 取最靠上且靠左的作为表头
-                h = sorted(hits, key=lambda t: (t.cy, t.cx))[0]
-                headers[name] = h
+                headers[name] = sorted(hits, key=lambda t: (t.cy, t.cx))[0]
         self.headers = headers
         names = sorted(headers, key=lambda n: headers[n].cx)
         for i, name in enumerate(names):

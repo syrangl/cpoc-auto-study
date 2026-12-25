@@ -47,13 +47,10 @@ Windows 自动学习辅助工具。纯 Python 实现，通过 **截屏 + OCR 识
 1. 安装 Python（勾选 Add to PATH）；
 2. 启动客户端并登录，停在「中邮网院」首页即可（**不需要**手动进任何页面，工具会自己导航，
    也支持从任意页面断点续跑）；
-3. **双击 `run.bat`**（不带参数 = 跑一次自检 `selftest`）。
+3. **双击 `run.bat`** 即直接开始自动学习（不带参数 = `run`，自带重启监督环）。
    首次运行自动创建 `.venv` 并用清华镜像安装依赖（OCR 模型下载约几分钟）；
-4. 开始自动学习：
-
-```bat
-run.bat run
-```
+   若想先做环境自检，请显式执行 `run.bat selftest`（不抢焦点）。
+   `run.bat run` 与直接 `run.bat` 等效；`run.bat 培训班名` 可直接覆盖目标班。
 
 会弹 UAC「是」。随后弹出**普通（非最小化）控制台窗口**显示实时日志——
 **运行期间不要动鼠标键盘**（工具要接管输入做悬停/点击），也不要关闭该控制台窗口。
@@ -64,10 +61,10 @@ run.bat run
 
 | 命令 | 作用 |
 |---|---|
-| `run.bat` / `run.bat selftest` | 自检：管理员权限、窗口查找、截屏亮度/黑遮罩、OCR 抽样。不抢焦点 |
+| `run.bat` / `run.bat run` | **默认自动学习主流程**（详见第四节，带重启监督环） |
+| `run.bat 培训班名` / `run.bat run 培训班名` | 同上，但命令行指定的培训班名覆盖 `config.json` 的 `study.target_class` |
+| `run.bat selftest` | 自检：管理员权限、窗口查找、截屏亮度/黑遮罩、OCR 抽样。不抢焦点 |
 | `run.bat selftest ops` | 能力探测：最小化→恢复链路（含 ShowWindow/PostMessage/任务栏兜底），会短暂操作客户端窗口，结束后恢复原状态 |
-| `run.bat run` | **自动学习主流程**（详见第四节） |
-| `run.bat run 培训班名` | 同上，但命令行指定的培训班名覆盖 `config.json` 的 `study.target_class` |
 | `run.bat shot 标签` | 截一张客户端当前画面存 `shots/标签.png`（会置前最大化） |
 | `run.bat ocr` | 对当前截屏整页 OCR，打印全部文本+屏幕坐标（调试选择器） |
 | `run.bat probe [x y]` | 可选先点击 (x,y)，再整页 OCR 写 `probe_ocr.txt`（带坐标，调试页面结构） |
@@ -76,9 +73,10 @@ run.bat run
 
 行为说明：
 
-- `run` 命令带**重启监督环**：python 异常退出后 10 秒自动重启（最多 30 次），
+- 默认 `run`（直接 `run.bat`）带**重启监督环**：python 异常退出后 10 秒自动重启（最多 30 次），
   服务器端学习进度不会丢；但**监督环救不了被关掉的控制台窗口**（窗口关了 bat 也就没了）；
-- 其他命令是一次性的，结束打印 `===== done =====` 并暂停等待按键；
+- `selftest` / `shot` / `ocr` / `probe` / `zone` / `unlock` / `mute` / `unmute` / `tabx`
+  是一次性的，结束打印 `===== done =====` 并暂停等待按键；
 - `run` 的日志写入 `logs/run_时间戳.log`；`zone`/`tabx` 写 `logs/zone_*.log`、`logs/tabx_*.log`。
 
 ## 四、自动学习流程（run）
@@ -98,8 +96,9 @@ run.bat run
 6. 小节播到 100% 后：**点叉号关播放标签 → 连旧专区标签一起关掉 → 回学习中心 →
    重新点该课程行内「学习」进入全新专区标签**取最新进度，再找下一个未完成小节。
    （不用 F5 刷新，原因见第七节「实测结论」）；
-7. 本班所有课程完成 → 日志出现「全部流程结束」类收尾并退出；
-   `study.auto_next_class=true` 时才会继续找下一个培训班（默认关）。
+7. 本班所有课程完成 → 日志出现「全部流程结束」类收尾并退出。
+   （`study.auto_next_class` 为预留开关，当前版本不自动切换培训班，
+   本班课程全部学完后即结束。）
 
 ## 五、配置文件 config.json
 
@@ -115,9 +114,8 @@ run.bat run
 | `player.stall_unminimize_after` | 进度连续 N 次不变则不再最小化 | `3` |
 | `player.restore_timeout` | 最小化唤醒后恢复窗口失败的重试总时长（秒）；期间视频照常播 | `180` |
 | `player.restore_retry_wait` | 恢复重试间隔（秒） | `10` |
-| `study.auto_next_class` | 本班学完后是否自动换下一个培训班 | `false` |
-| `study.target_class` | 固定学习的培训班名（空=交互选择） | `"网点运营人员学习专区"` |
-| `study.class_name_filter` | 班级名过滤（未用） | `""` |
+| `study.auto_next_class` | 预留开关（当前不自动换下一个培训班，本班学完即结束） | `false` |
+| `study.target_class` | 固定学习的培训班名（空=交互选择） | `"代理营业机构制度培训专区"` |
 | `pause_on_error` | 出错暂停等回车；`false`=直接退出（配合监督环自动重启） | `false` |
 | `ocr.backend` | `auto` / `rapid` / `win` | `"auto"` |
 
@@ -247,7 +245,7 @@ cpoc_auto/
 ## 十二、更新与反馈
 
 - 仓库：`git@github.com:syrangl/cpoc-auto-study.git`（main 分支）；
-- 更新：`git pull` 后重新 `run.bat run` 即可（依赖无变化时不用重装）；
+- 更新：`git pull` 后重新 `run.bat` 即可（依赖无变化时不用重装）；
   **注意 run.bat 只在 .venv 不存在时安装依赖**：若 pull 后 requirements.txt 有新增
   （如 2026-12-22 新增 pycaw），需手动执行
   `.venv\Scripts\pip install -r requirements.txt` 补装；

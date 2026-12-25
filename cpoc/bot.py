@@ -37,7 +37,7 @@ def pct_values(text):
     """解析文本中的百分比值，过滤 OCR 越界脏数据（实测 2026-12-21 出现过
     21284163.0% 这类值：越界即视为无效读数，避免脏值触发误判完成/误跳过）。"""
     out = []
-    for m in re.finditer(r'(\d+(?:\.\d+)?)\s*%', text):
+    for m in re.finditer(r'(?<![-\d.])(\d+(?:\.\d+)?)\s*%', text):
         v = float(m.group(1))
         if 0.0 <= v <= 100.0:
             out.append(v)
@@ -71,14 +71,15 @@ class Bot:
         self.log = log
         self.shots = shots_dir
         self.hwnd = None
+        self._frame = None         # 最近一次完整截屏 (data, stride, w, h, ox, oy)，供像素分析复用
         self._shot_i = 0
         self._done_courses = set()   # 已完成课程名，跳过防止死循环
         self._done_cache = {}        # 已完成课程持久缓存（班名->{课程名:完成时间}），见 _load_done_cache
         self._pending_course = ''    # 当前正在学习的课程名
         self._zone_complete = False  # 最近一次专区循环是否以课程完成结束
-        self._zone_depth = 0         # 同一课程内“回专区->继续下一节”重入计数（防死循环）
         self._target_class = ''      # 用户指定的培训班名（步骤3.5 选择用）
         self._done_sections = set()   # 本课程内已完成小节名，防止回专区后误入已完成小节
+        self._zone_fail = {}          # 课程名 -> 未确认完成次数（仅内存防重试死循环，不写缓存）
         self._last_click_row = ''     # 最近一次点专区“学习”按钮所在行标题（进入即100%且读不到小节名时兜底记录）
 
     # ---------- 基础 ----------
@@ -191,6 +192,7 @@ class Bot:
             p = self.shot('front_fail')
             self.log.error('客户端无法置前，截屏内容不可信: %s', p)
             self.handle_error('客户端无法置前（被其他窗口遮挡），请手动将客户端置于前台')
+            self._frame = None
             return []
         for attempt in range(3):
             data, stride, w, h, ox, oy = win.capture_window(self.hwnd)
@@ -200,7 +202,9 @@ class Bot:
             time.sleep(1.5)
         else:
             self.log.error('连续黑屏，跳过本次识别。')
+            self._frame = None
             return []
+        self._frame = (data, stride, w, h, ox, oy)
         img = (data, stride, w, h)
         items = vision.ocr(img, region=region,
                            backend=self.cfg.get('ocr', {}).get('backend', 'auto'))
@@ -240,10 +244,15 @@ class Bot:
         win.mouse_move(hits[0].cx, hits[0].cy)
         return True
 
+    def _tab_band(self):
+        """标签栏 OCR 区域（窗口相对坐标），宽度随实际窗口宽自适应。"""
+        r = win.get_window_rect(self.hwnd)
+        return (0, 40, max(1, r.width), min(140, max(60, r.height)))
+
     def wait_signature(self, sigs, timeout=20, interval=1.5):
         """轮询直到截图中出现任一签名文本/标签页。返回 items。"""
         # 纯标签签名（tab:）只需标签栏区域，区域 OCR 快一个量级
-        band = (0, 40, 2200, 140) if sigs and all(
+        band = self._tab_band() if sigs and all(
             s.startswith('tab:') for s in sigs) else None
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -273,21 +282,9 @@ class Bot:
         """从窗口顶部条识别已打开的标签页。
         排除标题栏文字（形如“X-中邮网院学习客户端”）：标题会残留过期页面名，
         不得作为标签或页面依据。"""
-        r = win.get_window_rect(self.hwnd)
-        strip = (0, 0, r.width, int(r.height * 0.16))
-        top = [it for it in items if it.cy < strip[3] and '学习客户端' not in it.text]
+        top = self._tabs_items(items)
         known = [TAB_HOME, TAB_BRANCH, TAB_TRAIN, TAB_CENTER, TAB_ZONE, TAB_PLAYER]
-        found = []
-        for name in known:
-            if vision.find_text(top, name):
-                found.append(name)
-        return found
-
-    def close_active_tab(self):
-        """Ctrl+W 关闭当前标签页。"""
-        self.ensure_front()
-        win.key_combo(0x11, 0x57)  # Ctrl+W
-        time.sleep(1.0)
+        return [name for name in known if vision.find_text(top, name)]
 
     def back_to_course_list(self):
         """回课程列表（学习中心）：优先“学习中心”标签，退而“专业培训”标签；
@@ -370,16 +367,17 @@ class Bot:
                 Image.open(p).convert('L'), dtype=np.float64)
         return Bot._TAB_X_TPL
 
-    def _find_tab_x(self, arr, label, thr=600):
+    def _find_tab_x(self, arr, label, origin, thr=600):
         """在标签右侧区域模板匹配叉号 glyphs，返回屏幕坐标或 None。
-        arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）。
-        粗搜步长 4 + 粗优邻域 1px 精修：1080p 的叉号仅 12x12、笔画约 2px，
+        arr 为灰度数组（窗口文件坐标）；label 为标签栏 item（屏幕坐标）；
+        origin 为本次截屏原点 (ox, oy)，由调用方传入避免重复截屏。
+        粗搜步长 4 + 粗优邻域 ±4 精修：1080p 的叉号仅 12x12、笔画约 2px，
         MSE 对齐曲线极尖（偏 1px 即 646 > 阈值 600），只靠粗搜步长必失配
         （2026-12-24 实测：4K 提取的 32x32 模板在 1080p 全 None；换 14x14
         模板后精修前仍全 None，精修后精确位 MSE=0）。"""
         t = self._tab_x_template()
         th, tw = t.shape
-        ox, oy = self._cap_origin()
+        ox, oy = origin
         lx, ly = int(label.cx - ox), int(label.cy - oy)
 
         def mse(y, x):
@@ -415,7 +413,8 @@ class Bot:
         """像素字形兜底：标签文字右侧带内找与背景中位数偏差明显的字形块
         （叉号）。不依赖模板样式与 OCR 颜色对比——激活标签的叉号常为
         深底白字，模板与 OCR 皆失配（2026-12-24 实测播放标签激活态
-        四次重试全失配、标签堆积）。"""
+        四次重试全失配、标签堆积）。只取紧邻标签文字的第一个连续列段，
+        列段合并容差 5 覆盖叉号两斜划间 3-4 列空列，又不跨到相邻标签。"""
         try:
             x0 = int(tab.x1 - ox) + 2
             y0 = int(tab.cy - oy) - 14
@@ -454,7 +453,7 @@ class Bot:
         time.sleep(0.8)
         data, stride, w, h, ox, oy = self._cap()
         arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
-        pos = self._find_tab_x(arr, label, thr=1e9)
+        pos = self._find_tab_x(arr, label, (ox, oy), thr=1e9)
         self.log.info('tabx: 标签屏幕(%d,%d) 最佳匹配 score=%.1f pos=%s',
                       label.cx, label.cy, getattr(self, '_x_score', -1), pos)
         from PIL import Image
@@ -465,10 +464,6 @@ class Bot:
         img.crop(box).save(p)
         self.log.info('tabx: 裁图 %s box=%s', p, box)
         return pos
-
-    def _cap_origin(self):
-        data, stride, w, h, ox, oy = self._cap()
-        return ox, oy
 
     def close_tab(self, tab_text, attempts=3):
         """关闭指定标签页：模板匹配标签右侧的叉号并点击（该客户端唯一有效的关标签方式）。
@@ -484,7 +479,7 @@ class Bot:
                 time.sleep(1.2)
             self.ensure_front()
             # 标签栏区域 OCR：顶部标签带约占整页 6% 面积，识别快一个量级
-            items = self.capture_items(region=(0, 40, 2200, 140))
+            items = self.capture_items(region=self._tab_band())
             hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
             if not hits:
                 self.log.info('标签 %r 已关闭/不存在。', tab_text)
@@ -495,7 +490,8 @@ class Bot:
             time.sleep(0.6)
             data, stride, w, h, ox, oy = self._cap()
             arr = vision.rgb_array((data, stride, w, h)).mean(axis=2)
-            pos = self._find_tab_x(arr, tab, thr=600 if attempt == 0 else 900)
+            pos = self._find_tab_x(arr, tab, (ox, oy),
+                                   thr=600 if attempt == 0 else 900)
             if pos is None:
                 # 模板兜底：非激活标签的叉号样式与模板（激活态提取）可能不一致，
                 # 但客户端 OCR 会把标签叉号稳定读成文本 'X'/'×'（2026-12-24
@@ -563,14 +559,14 @@ class Bot:
         return True
 
     def _tab_present(self, tab_text):
-        items = self.capture_items()
+        items = self.capture_items(region=self._tab_band())
         return bool(vision.find_text(self._tabs_items(items), tab_text, exact=False))
 
     def switch_tab(self, tab_text):
         """点击标签栏指定标签切换页面。
         客户端（Qt 内嵌浏览器）不一定绑定 Ctrl+W 关标签，点标签更可靠。"""
         self.ensure_front()
-        items = self.capture_items()
+        items = self.capture_items(region=self._tab_band())
         hits = vision.find_text(self._tabs_items(items), tab_text, exact=False)
         if hits:
             self.click_item(hits[0])
@@ -865,10 +861,17 @@ class Bot:
             completed = self.study_zone(self.capture_items())
             if completed and name:
                 self._done_courses.add(name)
+                self._zone_fail.pop(name, None)
                 self.log.info('课程《%s》学习完成，加入跳过集合。', name)
                 self._cache_mark_done(self._target_class, name)
-            if not self.cfg.get('study', {}).get('auto_next_class', False):
-                break
+            elif name:
+                # 未确认完成不写持久缓存；仅内存内限制重试次数，防止反复进出同一门课
+                n = self._zone_fail.get(name, 0) + 1
+                self._zone_fail[name] = n
+                if n >= 3:
+                    self.log.warn('课程《%s》连续 %d 次未确认完成，本轮跳过（不写完成缓存）。',
+                                  name, n)
+                    self._done_courses.add(name)
         else:
             self.log.warn('学习主循环达到轮次上限（60），退出以防死循环。')
 
@@ -968,6 +971,7 @@ class Bot:
                 self.log.warn('当前课程列表不是目标培训班 %r，重新导航选择。', name)
                 self.step_to_branch()
                 self.step_to_train_page()
+                t0 = time.time()  # 导航自愈链耗时不计入选班窗口
                 items = self.capture_items()
                 continue
             if self._select_training_class(items, name):
@@ -1091,6 +1095,25 @@ class Bot:
                          ','.join(str(v) for v in cv))
         return '||'.join(parts)
 
+    def _wait_select(self, sel_path, timeout=900):
+        """轮询 select.txt 直到出现非空内容，消费文件并返回；超时返回 None。
+        不依赖控制台输入，控制台可能被最小化或隐藏。"""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                with open(sel_path, encoding='utf-8') as f:
+                    content = f.read().lstrip('\ufeff').strip()
+            except OSError:
+                content = ''
+            if content:
+                try:
+                    os.remove(sel_path)  # 消费掉，允许下一次选择
+                except OSError:
+                    pass
+                return content
+            time.sleep(2)
+        return None
+
     def _choose_training_class(self):
         """步骤3.5：确定目标培训班。配置/参数有名字则直接选择（含翻页）；
         否则按序号列出本页培训班（log+class_list.txt），轮询 select.txt 等用户选择。"""
@@ -1123,31 +1146,14 @@ class Bot:
                 items = self.capture_items()
                 rows = self._list_classes(items) or rows
                 self._print_class_list(rows)
-        # 文件式选择：轮询 select.txt（用户写序号/名字子串/n；n=下一页）。
-        # 不依赖控制台输入，控制台可能被最小化或隐藏。
+        # 文件式选择：用户写序号/名字子串/n（n=下一页）
         base = os.path.dirname(self.shots)
         sel_path = os.path.join(base, 'select.txt')
         self.log.info('选择方式：向 %s 写入序号（或班级名子串）；写 n 翻页。等待中…', sel_path)
-        ans = ''
-        t0 = time.time()
-        while time.time() - t0 < 900:
-            try:
-                with open(sel_path, encoding='utf-8') as f:
-                    content = f.read().lstrip('\ufeff').strip()
-            except OSError:
-                content = ''
-            if content and content != ans:
-                ans = content
-                try:
-                    os.remove(sel_path)  # 消费掉，允许下一次选择
-                except OSError:
-                    pass
-                break
-            time.sleep(2)
-        else:
+        ans = self._wait_select(sel_path)
+        if ans is None:
             self.handle_error('等待选择培训班超时（15 分钟）')
             return
-        row = None
         if ans.lower() in ('n', 'next'):
             if self._click_page_next(items):
                 time.sleep(2)
@@ -1155,23 +1161,8 @@ class Bot:
                 rows = self._list_classes(items) or rows
                 self._print_class_list(rows)
             self.log.info('已翻页，重新等待选择：向 %s 写入序号。', sel_path)
-            ans = ''
-            t0 = time.time()
-            while time.time() - t0 < 900:
-                try:
-                    with open(sel_path, encoding='utf-8') as f:
-                        content = f.read().lstrip('\ufeff').strip()
-                except OSError:
-                    content = ''
-                if content and content != ans:
-                    ans = content
-                    try:
-                        os.remove(sel_path)
-                    except OSError:
-                        pass
-                    break
-                time.sleep(2)
-            else:
+            ans = self._wait_select(sel_path)
+            if ans is None:
                 self.handle_error('翻页后等待选择超时')
                 return
         row = None
@@ -1212,7 +1203,6 @@ class Bot:
     def study_zone(self, items=None):
         self.log.info('--- 步骤7-8: 网院课程专区 -> 课程播放 ---')
         self._zone_complete = False
-        self._zone_depth = 0
         self._done_sections = set()   # 新课程重置已完成小节记录
         if items is None:
             items = self.wait_signature(['tab:%s' % TAB_ZONE], timeout=20)
@@ -1265,12 +1255,13 @@ class Bot:
         allp, left = self._zone_scan()
         self.log.info('刷新后专区整页扫描: %d 个进度值（最低 %s），剩余学习按钮 %d 个。',
                       len(allp), min(allp) if allp else None, len(left))
-        if allp and all(p >= 99 for p in allp) and not left:
+        done = bool(allp) and all(p >= 99 for p in allp) and not left
+        if done:
             self.log.info('专区所有小节均 100%，课程完成，关闭专区回学习中心并刷新。')
         else:
-            self.log.warn('专区仍见未完成内容（进度值 %d 个，学习按钮 %d 个），回课程列表继续。',
-                          len(allp), len(left))
-        self._zone_complete = True
+            self.log.warn('专区仍见未完成内容（进度值 %d 个，学习按钮 %d 个），'
+                          '不标记课程完成，回课程列表继续。', len(allp), len(left))
+        self._zone_complete = done
         # 兜底清理：小节边界处播放标签关闭失败（激活态叉号失配）时会残留，
         # 课程级收尾再扫一次，避免播放标签长期堆积（2026-12-24 用户反馈）
         if vision.find_text(self._tabs_items(self.capture_items()), TAB_PLAYER):
@@ -1488,16 +1479,11 @@ class Bot:
                 # 19 小节的课只收到首屏 7 个值就被判完成）。重新置前+加大
                 # 滚动量复核一次；仍无变化才接受（单屏页或真到底）。
                 self.log.warn('专区滚动首次无变化，复核是否到底（重聚焦+加大滚动量）。')
-                moved = False
-                for _k in range(1):
-                    self.ensure_front()
-                    win.mouse_scroll(cx, cy, -6)
-                    time.sleep(1.5)
-                    items2 = self.capture_items()
-                    if sig(items2) != sig(items):
-                        moved = True
-                        break
-                if not moved:
+                self.ensure_front()
+                win.mouse_scroll(cx, cy, -6)
+                time.sleep(1.5)
+                items2 = self.capture_items()
+                if sig(items2) == sig(items):
                     self.log.warn('复核后滚动仍无变化（单屏页或已到底），扫描结束。')
                     break
                 scrolled = True
@@ -1513,7 +1499,7 @@ class Bot:
     def _blue_section(self, items):
         """右侧章节列表中当前播放小节字体为蓝色：按像素检测返回其文本。"""
         try:
-            data, stride, w, h, ox, oy = self._cap()
+            data, stride, w, h, ox, oy = self._frame or self._cap()
         except Exception:
             return None
         arr = vision.rgb_array((data, stride, w, h))
@@ -1524,74 +1510,6 @@ class Bot:
         cand = [it for it in items
                 if y_lo <= it.cy <= y_hi and it.text.strip() not in tabs]
         return vision.blue_item(arr, cand, ox + int(w * 0.75), dx=ox, dy=oy)
-
-    def _chapter_items(self, items):
-        """右侧章节列表条目（带“（N分钟）”），按 y 排序即播放顺序。"""
-        try:
-            data, stride, w, h, ox, oy = self._cap()
-            x_lo = ox + int(w * 0.78)
-        except Exception:
-            return []
-        pat = re.compile(r'[（(]\s*\d+\s*分钟\s*[)）]')
-        out = [it for it in items if it.cx >= x_lo and pat.search(it.text)]
-        out.sort(key=lambda t: t.cy)
-        return out
-
-    def _next_chapter_item(self, items, visited):
-        """章节列表中第一个未学完的小节条目。"""
-        for c in self._chapter_items(items):
-            if c.text not in visited:
-                return c
-        return None
-
-    def _click_popup_next(self, items):
-        """播放完毕弹窗中的“下一个”按钮（弹窗居中；顶栏为“上一节/下一节”不含此词）。"""
-        try:
-            data, stride, w, h, ox, oy = self._cap()
-        except Exception:
-            return False
-        y0 = oy + int(h * 0.25)
-        y1 = oy + int(h * 0.75)
-        x0 = ox + int(w * 0.30)
-        x1 = ox + int(w * 0.70)
-        hits = [it for it in items
-                if '下一个' in it.text and y0 <= it.cy <= y1 and x0 <= it.cx <= x1]
-        if not hits:
-            return False
-        self.click_item(max(hits, key=lambda t: t.cx))
-        return True
-
-    def _click_next_section(self, items):
-        """点击播放页右上“下节”（“上一节下节”合并项按 75% 宽处点击）。"""
-        both = [it for it in items if '上一节' in it.text and '下节' in it.text]
-        if both:
-            it = max(both, key=lambda t: t.cx)
-            px = int(it.x0 + (it.x1 - it.x0) * 0.75)
-            self.log.info('点击 "下节" @ (%d,%d)', px, int(it.cy))
-            win.mouse_click(px, int(it.cy))
-            return True
-        hits = vision.find_text(items, '下节')
-        if hits:
-            self.click_item(max(hits, key=lambda t: t.cx))
-            return True
-        return False
-
-    def study_zone_next(self, items=None):
-        self._zone_depth += 1
-        if self._zone_depth > 4:
-            self.log.warn('专区重入次数超限（进度可能未同步），关闭专区防死循环。')
-            self._zone_complete = False
-            self.back_to_course_list()
-            time.sleep(1.5)
-            return
-        if not self._click_first_unfinished():
-            self.log.warn('找不到未完成小节的学习按钮，关闭专区防死循环。')
-            self._zone_complete = False
-            self.back_to_course_list()
-            time.sleep(1.5)
-            return
-        self.wait_signature(['tab:%s' % TAB_PLAYER], timeout=25)
-        self.study_player()
 
     def _click_first_unfinished(self):
         """专区页逐屏向下滚动，点击第一个未完成小节的学习按钮；找不到返回 False。"""
@@ -1658,9 +1576,12 @@ class Bot:
         return False
 
     def _tabs_items(self, items):
+        """取标签栏区域的 OCR 条目。items 为屏幕绝对坐标，必须相对窗口原点
+        r.top 判定，否则窗口位于副屏或未最大化时会把全部标签过滤掉。"""
         r = win.get_window_rect(self.hwnd)
+        y0, y1 = r.top - 4, r.top + r.height * 0.16
         return [it for it in items
-                if it.cy < r.height * 0.16 and '学习客户端' not in it.text]
+                if y0 <= it.cy < y1 and '学习客户端' not in it.text]
 
     @staticmethod
     def _fix_progress_drop(prog, last_prog):
@@ -1709,7 +1630,7 @@ class Bot:
         """底部栏（深色底小白色字，整页 OCR 易漏）裁剪 + 放大 OCR。
         返回屏幕绝对坐标的 items。"""
         try:
-            data, stride, w, h, ox, oy = self._cap()
+            data, stride, w, h, ox, oy = self._frame or self._cap()
         except Exception:
             return []
         y0 = int(h * (1 - frac))

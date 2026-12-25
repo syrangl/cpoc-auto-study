@@ -1,7 +1,8 @@
 @echo off
 rem ============================================================
 rem  CPOC auto-study tool launcher (UAC elevate + venv bootstrap)
-rem  usage: run.bat [selftest | selftest ops | shot | ocr | run [class name]]
+rem  usage: run.bat [class name] | selftest [ops] | shot | ocr | probe | zone | unlock | mute | unmute | tabx
+rem  no args = auto-study main loop (with restart supervisor); use 'selftest' for diagnostics.
 rem  NOTE: keep this file ASCII-only to avoid cmd codepage issues.
 rem ============================================================
 cd /d "%~dp0"
@@ -11,7 +12,10 @@ rem     injection / window control from a lower-integrity process ---
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo [INFO] Admin rights needed to control the client window. UAC prompt coming...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%*' -Verb RunAs -WindowStyle Normal"
+    set "_ARGS="
+    set "_ARGS=%*"
+    if not defined _ARGS set "_ARGS=run"
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%_ARGS%' -Verb RunAs -WindowStyle Normal"
     exit /b
 )
 
@@ -36,10 +40,28 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set PYTHONIOENCODING=utf-8
-if /i not "%~1"=="run" goto :oneshot
 set _retry=0
+rem --- default (no args) = auto-study with restart supervisor;
+rem     explicit diagnostic commands = run once and pause.
+set "_CMD=%~1"
+if not defined _CMD goto :runloop
+if /i "%_CMD%"=="run" goto :runloop
+if /i "%_CMD%"=="selftest" goto :oneshot
+if /i "%_CMD%"=="shot" goto :oneshot
+if /i "%_CMD%"=="ocr" goto :oneshot
+if /i "%_CMD%"=="probe" goto :oneshot
+if /i "%_CMD%"=="zone" goto :oneshot
+if /i "%_CMD%"=="unlock" goto :oneshot
+if /i "%_CMD%"=="mute" goto :oneshot
+if /i "%_CMD%"=="unmute" goto :oneshot
+if /i "%_CMD%"=="tabx" goto :oneshot
+rem --- any other first arg is treated as a target class name ---
 :runloop
-".venv\Scripts\python.exe" main.py %*
+if /i "%~1"=="run" (
+    ".venv\Scripts\python.exe" main.py %*
+) else (
+    ".venv\Scripts\python.exe" main.py run %*
+)
 echo [BAT] run exited code=%errorlevel%
 set /a _retry+=1
 if %_retry% geq 30 (

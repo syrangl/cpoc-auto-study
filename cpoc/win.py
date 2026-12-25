@@ -291,25 +291,29 @@ class BIH(ctypes.Structure):
 
 
 def capture_region(x, y, w, h):
-    """返回 (RGB bytes, stride)。"""
+    """返回 (RGB bytes, stride)；异常路径也保证 GDI 资源释放。"""
     hdc = user32.GetDC(None)
     mdc = gdi32.CreateCompatibleDC(hdc)
     bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
-    gdi32.SelectObject(mdc, bmp)
-    gdi32.BitBlt(mdc, 0, 0, w, h, hdc, x, y, 0x00CC0020)
-    bmi = BIH()
-    bmi.biSize = ctypes.sizeof(BIH)
-    bmi.biWidth = w
-    bmi.biHeight = -h
-    bmi.biPlanes = 1
-    bmi.biBitCount = 24
-    stride = ((w * 3 + 3) // 4) * 4
-    buf = ctypes.create_string_buffer(stride * h)
-    gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
-    gdi32.DeleteObject(bmp)
-    gdi32.DeleteDC(mdc)
-    user32.ReleaseDC(None, hdc)
-    return buf.raw, stride
+    old = gdi32.SelectObject(mdc, bmp)
+    try:
+        gdi32.BitBlt(mdc, 0, 0, w, h, hdc, x, y, 0x00CC0020)
+        bmi = BIH()
+        bmi.biSize = ctypes.sizeof(BIH)
+        bmi.biWidth = w
+        bmi.biHeight = -h
+        bmi.biPlanes = 1
+        bmi.biBitCount = 24
+        stride = ((w * 3 + 3) // 4) * 4
+        buf = ctypes.create_string_buffer(stride * h)
+        gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
+        return buf.raw, stride
+    finally:
+        if old:
+            gdi32.SelectObject(mdc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(None, hdc)
 
 
 def capture_window(hwnd):
@@ -375,9 +379,8 @@ def is_black_frame(data, stride, w, h):
 
 
 def save_png(path, w, h, data, stride):
-    raw = bytearray()
-    for y in range(h):
-        raw += b'\x00' + data[y * stride: y * stride + w * 3]
+    raw = b''.join(b'\x00' + data[y * stride: y * stride + w * 3]
+                   for y in range(h))
 
     def chunk(tag, d):
         return (struct.pack('>I', len(d)) + tag + d +
