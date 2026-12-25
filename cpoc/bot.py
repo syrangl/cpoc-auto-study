@@ -1333,9 +1333,10 @@ class Bot:
         progress = self._read_progress(items)
         self.log.info('当前小节进度: %s', progress)
         playing = self._confirm_playing()
+        want_minimize = bool(self.cfg.get('player', {}).get('minimize_during_study', True))
         if not playing:
-            self.log.warn('未能确认视频正在播放，将保持窗口可见。')
-        minimize = self.cfg.get('player', {}).get('minimize_during_study', True) and playing
+            self.log.warn('未能确认视频正在播放，暂保持窗口可见（进度推进后将补最小化）。')
+        minimize = want_minimize and playing
         interval = self.cfg.get('player', {}).get('check_interval', 120)
         # 自适应轮询：进度达到 fast_progress_threshold（默认 90%）后把检查间隔
         # 缩短为 fast_check_interval（默认 30s），快速捕获 100% 进入下一小节，
@@ -1385,7 +1386,16 @@ class Bot:
                     self._done_sections.add(self._last_click_row)
                     self.log.info('已记录完成小节（按所在行标题兜底）: %r', self._last_click_row)
                 return
-            if prog is not None and prog == last_prog:
+            if prog is not None and last_prog is not None and prog > last_prog:
+                stall = 0
+                # 入口 6s _confirm_playing 常因底部栏 OCR 漏读时长而误判未播放；
+                # 一旦观测到进度实际推进即确认视频在播，补上最小化，
+                # 避免整个小节窗口一直可见（2026-12-25 实测两次误判）
+                if want_minimize and not minimize:
+                    self.log.info('进度已推进（%s -> %s），确认视频正在播放，补上最小化客户端。',
+                                  last_prog, prog)
+                    minimize = True
+            elif prog is not None and prog == last_prog:
                 stall += 1
                 if stall >= stall_limit and minimize:
                     self.log.warn('进度多次未变化，取消最小化保持播放。')
