@@ -9,12 +9,12 @@ cd /d "%~dp0"
 
 rem --- require admin: client may run elevated; UIPI blocks input
 rem     injection / window control from a lower-integrity process ---
+rem     compute _ARGS before the if-block: %_ARGS% inside a block expands at parse time
+set "_ARGS=%*"
+if not defined _ARGS set "_ARGS=run"
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo [INFO] Admin rights needed to control the client window. UAC prompt coming...
-    set "_ARGS="
-    set "_ARGS=%*"
-    if not defined _ARGS set "_ARGS=run"
     powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%_ARGS%' -Verb RunAs -WindowStyle Normal"
     exit /b
 )
