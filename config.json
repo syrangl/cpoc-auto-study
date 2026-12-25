@@ -1,4 +1,12 @@
 {
+  "_说明": "用户只需修改下面 4 项；其余内部参数由 cpoc/config.py 的 DEFAULTS 提供，需要调整时在 advanced 段覆盖（见 README 第五节）。以 _ 开头的字段为说明性注释，程序会自动忽略。",
+  "_字段注释": {
+    "study.target_class": "固定学习的培训班名；留空 \"\" 则在培训班列表页生成 class_list.txt，通过 select.txt 交互选择",
+    "player.minimize_during_study": "播放时最小化客户端，减少打扰并规避黑遮罩；入口未确认播放时，进度推进后会自动补上最小化",
+    "player.mute_video": "按应用静音客户端音频会话（不影响系统音量与其他软件），退出时自动恢复",
+    "pause_on_error": "true=出错暂停并截图等回车（调试推荐）；false=直接退出并触发监督环自动重启",
+    "advanced": "可选：覆盖内部参数，支持扁平键名或分段写法，例如 {\"check_interval\": 60, \"player\": {\"stall_unminimize_after\": 5}}"
+  },
   "study": {
     "target_class": "代理营业机构制度培训专区"
   },

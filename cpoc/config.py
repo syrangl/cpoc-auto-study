@@ -69,6 +69,12 @@ def deep_merge(base, override):
     return out
 
 
+def _strip_comments(d):
+    """移除以 _ 开头的说明性字段（config.json 里的合法 JSON 注释）。"""
+    return {k: (_strip_comments(v) if isinstance(v, dict) else v)
+            for k, v in d.items() if not k.startswith('_')}
+
+
 def _is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -139,6 +145,7 @@ def load_config(path):
         raise ConfigError('读取配置失败（%s）：%s' % (path, e))
     if not isinstance(raw, dict):
         raise ConfigError('配置文件顶层需为 JSON 对象：%s' % path)
+    raw = _strip_comments(raw)
     cfg = deep_merge(DEFAULTS, raw)
     adv = raw.get('advanced')
     if isinstance(adv, dict):
