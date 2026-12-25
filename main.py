@@ -7,14 +7,13 @@
   python main.py shot [tag]        截一张客户端截图用于观察
   python main.py ocr               对当前截屏做 OCR 并打印文本（调试选择器）
 """
-import json
 import os
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cpoc import win, vision, paths
+from cpoc import win, vision, paths, config
 from cpoc.logutil import Log
 from cpoc.bot import Bot
 
@@ -22,8 +21,7 @@ BASE = paths.data_dir()
 
 
 def load_cfg():
-    with open(os.path.join(BASE, 'config.json'), encoding='utf-8') as f:
-        return json.load(f)
+    return config.load_config(os.path.join(BASE, 'config.json'))
 
 
 def get_hwnd(cfg, log):
@@ -151,6 +149,9 @@ def cmd_run(cfg, log):
     try:
         bot.run()
         return 0
+    except KeyboardInterrupt:
+        log.warn('收到 Ctrl+C，停止运行（不触发监督环重启）。')
+        return 130
     except Exception as e:
         import traceback
         log.error('运行异常: %r\n%s', e, traceback.format_exc())
@@ -170,6 +171,24 @@ def cmd_run(cfg, log):
                 th.join(timeout=2)
             log.info('退出清理: 恢复客户端音频会话 %d 个。',
                      audio.set_client_mute(False))
+
+
+def cmd_run_supervised(cfg, max_restarts=30, wait=10):
+    """run 监督环：异常退出后自动重启（最多 max_restarts 次，间隔 wait 秒）。
+    统一放在 Python 侧，run.bat 与打包 exe 行为一致；正常退出或 Ctrl+C 不重启。"""
+    attempts = 0
+    while True:
+        attempts += 1
+        log = Log(os.path.join(BASE, 'logs', 'run_%s.log'
+                               % time.strftime('%Y%m%d_%H%M%S')))
+        rc = cmd_run(cfg, log)
+        if rc == 0 or rc == 130:
+            return rc
+        if attempts >= max_restarts:
+            log.error('已达到最大重启次数 %d，监督环停止。', max_restarts)
+            return rc
+        log.info('run 异常退出，%ds 后自动重启（%d/%d）...', wait, attempts, max_restarts)
+        time.sleep(wait)
 
 
 def cmd_unlock(cfg, log):
@@ -257,14 +276,17 @@ def cmd_selftest_ops(cfg, log):
 
 
 def main():
-    cfg = load_cfg()
+    try:
+        cfg = load_cfg()
+    except config.ConfigError as e:
+        Log().error('%s\n请检查 config.json（删除该文件可恢复默认配置）。', e)
+        return 2
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'run'
     if cmd == 'run':
         if len(sys.argv) > 2:
             # 命令行指定培训班名（覆盖 config study.target_class）
             cfg.setdefault('study', {})['target_class'] = sys.argv[2]
-        log = Log(os.path.join(BASE, 'logs', 'run_%s.log' % time.strftime('%Y%m%d_%H%M%S')))
-        return cmd_run(cfg, log)
+        return cmd_run_supervised(cfg)
     log = Log()
     if cmd == 'selftest':
         if len(sys.argv) > 2 and sys.argv[2] == 'ops':

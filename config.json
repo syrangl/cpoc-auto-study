@@ -1,32 +1,10 @@
 {
-  "window": {
-    "title_contains": [
-      "学习客户端"
-    ],
-    "class_prefix": "Qt"
-  },
-  "timing": {
-    "page_wait": 2.0,
-    "hover_wait": 0.9,
-    "max_retries": 3,
-    "retry_wait": 3
+  "study": {
+    "target_class": "代理营业机构制度培训专区"
   },
   "player": {
     "minimize_during_study": true,
-    "mute_video": true,
-    "check_interval": 90,
-    "fast_progress_threshold": 90,
-    "fast_check_interval": 20,
-    "stall_unminimize_after": 3,
-    "restore_timeout": 180,
-    "restore_retry_wait": 10
+    "mute_video": true
   },
-  "study": {
-    "auto_next_class": false,
-    "target_class": "代理营业机构制度培训专区"
-  },
-  "pause_on_error": false,
-  "ocr": {
-    "backend": "auto"
-  }
+  "pause_on_error": false
 }

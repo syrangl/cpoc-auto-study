@@ -40,12 +40,11 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set PYTHONIOENCODING=utf-8
-set _retry=0
-rem --- default (no args) = auto-study with restart supervisor;
+rem --- default (no args) = auto-study; restart supervisor lives in main.py
+rem     (shared with the packaged exe), so no loop here to avoid double supervision.
 rem     explicit diagnostic commands = run once and pause.
 set "_CMD=%~1"
-if not defined _CMD goto :runloop
-if /i "%_CMD%"=="run" goto :runloop
+if not defined _CMD goto :supervised
 if /i "%_CMD%"=="selftest" goto :oneshot
 if /i "%_CMD%"=="shot" goto :oneshot
 if /i "%_CMD%"=="ocr" goto :oneshot
@@ -56,21 +55,13 @@ if /i "%_CMD%"=="mute" goto :oneshot
 if /i "%_CMD%"=="unmute" goto :oneshot
 if /i "%_CMD%"=="tabx" goto :oneshot
 rem --- any other first arg is treated as a target class name ---
-:runloop
+:supervised
 if /i "%~1"=="run" (
     ".venv\Scripts\python.exe" main.py %*
 ) else (
     ".venv\Scripts\python.exe" main.py run %*
 )
-echo [BAT] run exited code=%errorlevel%
-set /a _retry+=1
-if %_retry% geq 30 (
-    echo [BAT] restart limit reached.
-    exit /b 0
-)
-echo [BAT] restart in 10s (attempt %_retry%)...
-timeout /t 10 /nobreak >nul
-goto runloop
+exit /b %errorlevel%
 :oneshot
 ".venv\Scripts\python.exe" main.py %*
 echo.

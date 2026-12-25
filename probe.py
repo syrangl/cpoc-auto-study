@@ -1,16 +1,15 @@
 # -*- coding: utf-8 -*-
 """临时探测：置前客户端 -> 截屏 -> OCR，结果写 UTF-8 文件（调试页面签名用）。"""
 import io
-import json
 import os
 import sys
 import time
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
-from cpoc import win, vision
+from cpoc import win, vision, config
 
-cfg = json.load(open(os.path.join(BASE, 'config.json'), encoding='utf-8'))
+cfg = config.load_config(os.path.join(BASE, 'config.json'))
 hwnd = win.find_window(cfg['window']['title_contains'], cfg['window'].get('class_prefix', 'Qt'))
 if not hwnd:
     print('window not found')
