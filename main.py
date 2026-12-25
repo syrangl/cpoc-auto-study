@@ -12,12 +12,13 @@ import os
 import sys
 import time
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, BASE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cpoc import win, vision
+from cpoc import win, vision, paths
 from cpoc.logutil import Log
 from cpoc.bot import Bot
+
+BASE = paths.data_dir()
 
 
 def load_cfg():

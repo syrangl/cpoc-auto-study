@@ -19,7 +19,7 @@ import json
 
 import numpy as np
 
-from . import win, vision
+from . import win, vision, paths
 
 TAB_HOME = '中邮网院'
 TAB_BRANCH = '邮储银行分院'
@@ -361,8 +361,7 @@ class Bot:
         """叉号关闭按钮模板（灰度 numpy）。"""
         if Bot._TAB_X_TPL is None:
             from PIL import Image
-            p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             'assets', 'tab_x.png')
+            p = os.path.join(paths.res_dir(), 'cpoc', 'assets', 'tab_x.png')
             Bot._TAB_X_TPL = np.asarray(
                 Image.open(p).convert('L'), dtype=np.float64)
         return Bot._TAB_X_TPL
