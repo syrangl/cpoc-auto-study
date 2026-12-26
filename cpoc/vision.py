@@ -257,8 +257,12 @@ class Table:
             self.cols[name] = (left, right)
         header_y = max(h.cy for h in headers.values()) if headers else 0
         # 表头可能占两行（如“学习是否/完成”“课程时长/(分钟)”），
-        # 数据行起点需跳过整个表头带。
-        body = [it for it in items if it.cy > header_y + 50]
+        # 数据行起点需跳过整个表头带；按行高自适应而非固定 50px，
+        # 否则紧贴表头的首行数据会被切掉（实测 1080p 表头底行 cy≈556，
+        # 首行数据 cy≈582，+50 随表头识别的 cy 波动会误切首行）。
+        hs = sorted(it.y1 - it.y0 for it in items)
+        row_h = hs[len(hs) // 2] if hs else 20
+        body = [it for it in items if it.cy > header_y + max(20, int(row_h * 1.4))]
         self.rows = [(row[0].cy, row) for row in group_rows(body)]
         self.rows.sort(key=lambda r: r[0])
 

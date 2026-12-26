@@ -881,22 +881,20 @@ class Bot:
         - “学习时长(分钟)” >= “课程时长(分钟)”（实测已完成课程两列相等，
           未完成的学满不可能追平课程时长；用户原话为“大于”，取 >= 覆盖相等情形）。
         （“未完成”含“已完成”子串，需排除。）"""
-        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长'])
+        table = vision.Table(items, ['学习是否完成', '学习时长', '课程时长', '课程学习'])
         if not table.headers:
             self.log.warn('课程列表表头未识别到，行扫描跳过。')
             return None
-        shown = 0
+        act_x0 = table.cols['课程学习'][0] if '课程学习' in table.cols else None
         for _y, row in (table.rows if table.headers else []):
             texts = ' '.join(it.text for it in row)
-            if '。' in texts:
-                continue  # 页脚说明文字（整句带句号）不是课程行
+            if '。' in texts or '上一页' in texts or '下一页' in texts or '跳转到' in texts:
+                continue  # 页脚说明文字与分页条不是课程行
             sv = table.col_values(row, '学习时长')
             cv = table.col_values(row, '课程时长')
             done = '已完成' in texts and '未完成' not in texts
-            if shown < 8:
-                shown += 1
-                self.log.info('行判定: 已完成=%s 学习时长=%s 课程时长=%s | %s',
-                              done, sv[:2], cv[:2], texts[:60])
+            self.log.info('行判定: 已完成=%s 学习时长=%s 课程时长=%s | %s',
+                          done, sv[:2], cv[:2], texts[:60])
             if done:
                 continue
             if sv and cv and sv[0] >= cv[0]:
@@ -908,8 +906,14 @@ class Bot:
             if self._cache_is_done(texts):
                 self.log.info('课程《%s》已在本地完成缓存（此前专区验证全 100%%），跳过。', name)
                 continue
-            # 行内学习链接是独立短文本“学习”；页脚整句含“学习”子串不算
+            # 行内学习链接是独立短文本“学习”；页脚整句含“学习”子串不算。
+            # 实测同一「学习」按钮 OCR 偶发误读为单字「区」（框宽与「学习」一致，
+            # 位于「课程学习」操作列），按列位置兜底，避免未完成行被跳过漏学。
             btns = [it for it in row if it.text.strip() == '学习']
+            if not btns:
+                x_lo = act_x0 if act_x0 is not None else max(it.cx for it in row) - 40
+                btns = [it for it in row
+                        if it.text.strip() == '区' and it.cx >= x_lo]
             if btns:
                 return (name, btns[0])
         return None
