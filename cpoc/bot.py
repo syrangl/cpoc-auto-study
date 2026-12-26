@@ -1223,7 +1223,20 @@ class Bot:
             if items is None:
                 self.handle_error('未进入课程播放页')
                 return self._zone_complete
-            self.study_player()
+            res = self.study_player()
+            if res == 'ppt':
+                # PPT/课件类小节没有学习进度可轮询，按用户规则视为本节课程已完成：
+                # 关播放页 -> 关专区页 -> 回学习中心，不再继续本课程后续小节。
+                self.log.info('PPT/课件小节无学习进度：关闭播放页与专区页，返回学习中心。')
+                self.close_tab(TAB_PLAYER)
+                self.close_tab(TAB_ZONE)
+                self.back_to_course_list()
+                time.sleep(1.5)
+                self.refresh()
+                if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
+                    self.log.warn('PPT 收尾后未回到学习中心签名，继续以当前截图处理。')
+                self._zone_complete = True
+                return self._zone_complete
             # 当前小节播到 100%：本客户端网页视图不接受外部 F5（实测按 F5 并
             # 点击还焦点后仍不重载），旧专区标签永远不会自动更新。改为把播放
             # 与旧专区标签一并关闭，回课程列表重点行内“学习”进专区——新标签
@@ -1273,6 +1286,27 @@ class Bot:
         if self.wait_signature(['学习是否完成', '学习时长'], timeout=20) is None:
             self.log.warn('关闭专区后未回到学习中心签名，继续以当前截图处理。')
         return self._zone_complete
+
+    # PPT/课件类小节：客户端明确标注「不支持学习进度」，播放页没有进度百分比
+    _PPT_SIGS = ('不支持学习进度',)
+
+    def _is_ppt_lesson(self, items, include_row=True):
+        """判断当前小节是否为 PPT/课件（无学习进度可轮询）。
+        仅凭 _read_progress 读不到不判定（OCR 偶发漏读会自行恢复），
+        必须有客户端明确签名；include_row 允许用进入播放页前抓取的专区行标题判定，
+        但播放循环内只用播放页自身 OCR，避免行标题残留造成跨小节误判。"""
+        texts = ' '.join(it.text for it in items)
+        if any(s in texts for s in self._PPT_SIGS):
+            return True
+        row = (self._last_click_row or '') if include_row else ''
+        if any(s in row for s in self._PPT_SIGS):
+            return True
+        # 专区行/播放页同时出现「课件时长 + 学习时长」且确实读不到进度，按课件处理
+        has_courseware = ('课件时长' in texts and '学习时长' in texts) or \
+                         (bool(row) and '课件时长' in row and '学习时长' in row)
+        if has_courseware and self._read_progress(items) is None:
+            return True
+        return False
 
     # 每日学习超 4 小时「拖动滑块解锁」弹窗的签名（提示语/滑轨文字均可能命中）
     _UNLOCK_SIGS = ('滑动滑块', '向右滑动', '滑动解锁', '超过4小时', '超过 4 小时')
@@ -1324,11 +1358,15 @@ class Bot:
         return items
 
     def study_player(self):
-        """播放页状态机：左下角进度仅对应当前小节；播放到 >=99% 即返回，
-        由 study_zone 关闭播放标签、回专区刷新后再找下一个未完成小节。"""
+        """播放页状态机：左下角进度仅对应当前小节；播放到 >=99% 返回 None，
+        由 study_zone 关闭播放标签、回专区刷新后再找下一个未完成小节。
+        检测到 PPT/课件（不支持学习进度）时返回 'ppt'，由 study_zone 收尾回学习中心。"""
         self.log.info('--- 步骤9: 课程播放页学习当前小节 ---')
         items = self.capture_items()
         items = self._unlock_slider(items)
+        if self._is_ppt_lesson(items, include_row=True):
+            self.log.info('检测到 PPT/课件小节（不支持学习进度），视为本节课程已完成。')
+            return 'ppt'
         progress = self._read_progress(items)
         self.log.info('当前小节进度: %s', progress)
         playing = self._confirm_playing()
@@ -1361,6 +1399,9 @@ class Bot:
                 # 播放中途跨过 4 小时阈值时弹窗可能再次出现（暂停播放）
                 self.log.info('检测到学习时长解锁弹窗，拖动滑块解锁。')
                 items = self._unlock_slider(items)
+            if self._is_ppt_lesson(items, include_row=False):
+                self.log.info('播放页显示不支持学习进度（PPT/课件），视为本节课程已完成。')
+                return 'ppt'
             prog = self._read_progress(items)
             if prog is not None and last_prog is not None and prog < last_prog - 3:
                 # OCR 数字误读（9→6 等）：同小节进度单调不减，回落即误读
